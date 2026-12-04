@@ -30,7 +30,7 @@ git clone <URL-del-repo-privado> gcc-dubai-2026-kit
 
 | Carpeta | Para qué |
 |---|---|
-| [flagfarm/](flagfarm/) | Runner genérico: ejecuta exploits contra todos los rivales cada ronda y envía flags por lotes (HTTP o TCP) |
+| [flagfarm/](flagfarm/) | Runner genérico + `recon.sh` (triage automático: dónde está la flag, funciones peligrosas, binarios y sus protecciones) + exploits (HTTP y pwn/binario) |
 | [monitoring/](monitoring/) | SLA de los 5 servicios, bus de alertas entre las 5 máquinas, análisis de logs y dashboard combinado |
 | [logs/](logs/) | Servidor central de logs: la máquina 4 jala del vulnbox, las otras 4 se sincronizan contra ella |
 | [backup/](backup/) | Backup y restauración rápida del vulnbox (Linux/SSH y Windows/PowerShell) |

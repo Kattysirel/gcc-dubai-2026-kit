@@ -29,6 +29,7 @@ Instala `pyyaml`, `scapy` y `pwntools` (los tres requirements.txt del repo).
 | [flagfarm/](flagfarm/) | Runner genérico: ejecuta exploits contra todos los rivales cada ronda y envía flags por lotes (HTTP o TCP) |
 | [monitoring/](monitoring/) | Chequeo de disponibilidad (SLA) de nuestros propios servicios |
 | [backup/](backup/) | Backup y restauración rápida del vulnbox (Linux/SSH y Windows/PowerShell) |
+| [patch/](patch/) | Reemplazo atómico de un archivo/binario del servicio, sin reiniciar (evita contar como DOWN) |
 | [traffic/](traffic/) | Captura de tráfico (Linux y Windows) y detector de flags en PCAP |
 | [practice/](practice/) | Simulación local de una partida para entrenar sin red real |
 

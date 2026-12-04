@@ -31,7 +31,7 @@ git clone <URL-del-repo-privado> gcc-dubai-2026-kit
 | Carpeta | Para qué |
 |---|---|
 | [flagfarm/](flagfarm/) | Runner genérico + `recon.sh` (triage automático: dónde está la flag, funciones peligrosas, binarios y sus protecciones) + exploits (HTTP y pwn/binario) |
-| [monitoring/](monitoring/) | SLA de los 5 servicios, bus de alertas entre las 5 máquinas, análisis de logs y dashboard combinado |
+| [monitoring/](monitoring/) | SLA, integridad de archivos (FIM), bus de alertas entre las 5 máquinas, análisis de logs (app + sistema) y dashboard combinado |
 | [logs/](logs/) | Servidor central de logs: la máquina 4 jala del vulnbox, las otras 4 se sincronizan contra ella |
 | [backup/](backup/) | Backup y restauración rápida del vulnbox (Linux/SSH y Windows/PowerShell) |
 | [patch/](patch/) | Reemplazo atómico de un archivo/binario sin reiniciar (evita contar como DOWN), y rollback rápido |

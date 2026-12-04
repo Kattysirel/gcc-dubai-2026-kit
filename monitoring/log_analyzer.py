@@ -19,6 +19,10 @@ Uso:
     python log_analyzer.py /var/log/servicio1.log /var/log/servicio2.log
     python log_analyzer.py /var/log/servicio1.log --alert-secret secret.txt
 
+    # también vigila logs de sistema (fuente #4: logins, sudo) igual que los de aplicación,
+    # tailándolo directo del vulnbox por SSH:
+    python log_analyzer.py /var/log/auth.log --remote user@vulnbox --alert-secret secret.txt
+
 Nota: esto analiza logs LOCALES del propio vulnbox (vía tail -f directo si corren esto en
 el vulnbox, o vía `ssh user@host tail -f archivo` canalizado a este script por stdin si lo
 corren desde su laptop — ver --remote más abajo).
@@ -42,6 +46,12 @@ ATTACK_PATTERNS = {
     "format_string": re.compile(r"%n|%s%s%s%s|%x%x%x%x"),
     "overflow_pattern": re.compile(r"A{40,}|\\x[0-9a-f]{2}(\\x[0-9a-f]{2}){10,}", re.IGNORECASE),
     "xxe_or_ssrf": re.compile(r"<!ENTITY|file:///|http://169\.254\.169\.254"),
+    # fuente #4: logs de sistema (auth.log / journalctl) — alguien entrando o escalando
+    # privilegios en nuestro propio vulnbox, señal de que ya tienen pie adentro.
+    "login_exitoso": re.compile(r"Accepted (password|publickey) for", re.IGNORECASE),
+    "login_fallido_repetido": re.compile(r"Failed password for", re.IGNORECASE),
+    "uso_de_sudo": re.compile(r"sudo:.*COMMAND=", re.IGNORECASE),
+    "usuario_nuevo": re.compile(r"useradd|adduser.*new user", re.IGNORECASE),
 }
 
 # cuántos hits de la misma IP en la ventana para avisar "ráfaga"

@@ -1,9 +1,11 @@
 # Datos reales del juego: nunca deben quedar en el repo (IPs, tokens, flags reales)
 flagfarm/config.yaml
 monitoring/services.yaml
+monitoring/secret.txt
 flagfarm/flagfarm.log
 backup/backups/
 traffic/captures/
+logs/central/
 *.pcap
 
 __pycache__/

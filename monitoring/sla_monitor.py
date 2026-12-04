@@ -6,8 +6,13 @@ No reemplaza al checker oficial del jurado (ese decide los puntos reales), pero 
 rápido si un servicio se cayó o quedó MUMBLE/CORRUPT después de un deploy o un parche,
 para no enterarnos varias rondas después por la tabla.
 
+Si se le da --alert-secret, avisa por monitoring/alerts.py a toda máquina del equipo que
+esté escuchando (típicamente la de Defensa) SOLO cuando un servicio CAMBIA de estado — no
+en cada chequeo, para no saturar.
+
 Uso:
     python sla_monitor.py --config services.yaml
+    python sla_monitor.py --config services.yaml --alert-secret secret.txt
 
 Formato de services.yaml:
 
@@ -83,6 +88,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="services.yaml")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--alert-secret", help="secret.txt para avisar a Defensa cuando cambia el estado")
     args = parser.parse_args()
 
     import yaml  # pip install pyyaml
@@ -90,8 +96,16 @@ def main():
     with open(args.config, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
+    bus = None
+    if args.alert_secret:
+        from alerts import AlertBus
+
+        with open(args.alert_secret, "r", encoding="utf-8") as f:
+            bus = AlertBus(f.read().strip())
+
     interval = cfg.get("check_interval_seconds", 20)
     history: dict[str, list[str]] = {svc["name"]: [] for svc in cfg["services"]}
+    last_status: dict[str, str] = {}
 
     while True:
         results = run_once(cfg["services"], timeout=5.0)
@@ -102,6 +116,10 @@ def main():
             sla = ok_count / len(history[r.name])
             marker = "✅" if r.status == "OK" else "⚠️" if r.status in ("MUMBLE", "CORRUPT") else "🔴"
             print(f"{ts} {marker} {r.name:<15} {r.status:<8} SLA={sla:.0%}  ({r.detail})")
+
+            if bus and last_status.get(r.name) != r.status:
+                bus.send(f"{r.name} paso a {r.status} ({r.detail})")
+            last_status[r.name] = r.status
 
         if args.once:
             break

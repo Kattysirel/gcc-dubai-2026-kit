@@ -1,0 +1,42 @@
+# Copiar a config.yaml y llenar cuando el jurado entregue IPs/credenciales.
+# config.yaml NO se sube al repo (ver .gitignore) porque puede llevar datos del juego real.
+
+team:
+  our_id: "TEAM_XX" # el ID/alias que nos da el jurado
+
+# IPs o hostnames de las vulnbox rivales dentro de la VPN del juego.
+# Se actualiza en cuanto el jurado las publique (puede variar cada ronda en algunos formatos).
+targets:
+  - "10.10.1.1"
+  - "10.10.2.1"
+  # ... una por cada equipo rival
+
+# Formato de flag: ajustar la regex en cuanto el reglamento final la confirme.
+# Placeholder razonable para A/D CTFs típicos (p.ej. estilo RuCTF/ructf): letras+dígitos.
+flag_regex: "[A-Za-z0-9+/=_-]{20,64}={0,2}"
+
+round_seconds: 60  # el PDF dice "rounds last for 1 minute" para la final de Dubai
+
+# --- Envío de flags al jurado ---
+# protocol: "http" o "tcp_line" según publique el organizador.
+submit:
+  protocol: "http"
+
+  http:
+    url: "http://jury.ctf.local/flags"
+    method: "POST"
+    # cómo se envía la flag en el body; algunos jurados usan JSON {"flag": "..."}
+    json_field: "flag"
+    headers:
+      # token de equipo si el jurado lo requiere
+      X-Team-Token: "CHANGE_ME"
+
+  tcp_line:
+    host: "jury.ctf.local"
+    port: 31337
+    # muchos jurados A/D usan protocolo de líneas: se envía "FLAG\n" y se lee una línea de respuesta
+    encoding: "utf-8"
+
+# Cuántas flags mandar por lote y cada cuánto, para no saturar al jurado.
+batch_size: 50
+batch_interval_seconds: 5

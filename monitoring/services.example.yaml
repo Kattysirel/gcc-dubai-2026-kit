@@ -1,0 +1,24 @@
+# Copiar a services.yaml y ajustar con los 5 servicios reales del vulnbox.
+check_interval_seconds: 20
+services:
+  - name: servicio_1
+    type: http
+    url: "http://127.0.0.1:8080/health"
+    expect_status: 200
+    expect_contains: "ok"
+  - name: servicio_2
+    type: tcp
+    host: "127.0.0.1"
+    port: 2121
+  - name: servicio_3
+    type: tcp
+    host: "127.0.0.1"
+    port: 2122
+  - name: servicio_4
+    type: tcp
+    host: "127.0.0.1"
+    port: 2123
+  - name: servicio_5
+    type: tcp
+    host: "127.0.0.1"
+    port: 2124

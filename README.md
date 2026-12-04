@@ -67,3 +67,87 @@ git clone <URL-del-repo-privado> gcc-dubai-2026-kit
 
 Aún no publicados por el organizador. `flagfarm/submitter.py` ya trae **HTTP** y **TCP de
 líneas**; cuando confirmen el protocolo real, solo se ajusta `config.yaml`.
+
+---
+
+# Protocolo del equipo — qué hace cada rol
+
+## Las 5 máquinas, en una frase cada una
+
+| # | Rol | En una frase |
+|---|---|---|
+| 1 | Ataque — exploit hunter A | Busca el bug en 2-3 servicios |
+| 2 | Ataque — exploit hunter B | Busca el bug en los otros 2-3 servicios |
+| 3 | Ataque — flag farm | Dispara cada exploit confirmado contra los 19 rivales, cada ronda, sin parar |
+| 4 | Monitoreo / Análisis | Vigila que los servicios propios estén bien y detecta si alguien ya entró |
+| 5 | Defensa | Parcha sin reiniciar y guarda los backups |
+
+## El principio de todo: las vulnerabilidades van en TODAS direcciones
+
+No es "1 y 2 encuentran, 3 y 5 ejecutan". **Cualquiera puede encontrar un bug nuevo**, y en
+cuanto lo encuentra, **lo avisa a todo el equipo**, no se lo guarda para su propia tarea:
+
+```
+1,2 (leyendo código para atacar)  ──┐
+5 (leyendo código para parchar)    ──┼──> TODOS se enteran
+4 (viendo un ataque que no conocían)──┘
+                                        │
+                                        ├──> va a 3: nuevo exploit para la granja
+                                        └──> va a 5: nuevo parche que aplicar
+```
+
+Un bug que se descubre y solo se usa para una cosa (solo atacar, o solo parchar) es la
+mitad del valor perdido: el mismo bug sirve para las dos cosas a la vez, porque las 20
+vulnbox son idénticas.
+
+## Cómo funciona la granja de ataques (máquina 3)
+
+**La idea:** el exploit se escribe UNA vez, y desde ahí la máquina 3 lo dispara sola, cada
+ronda, contra los 19 rivales — nadie vuelve a tocarlo a mano.
+
+1. Máquina 1 o 2 encuentra el bug, escribe el exploit y lo prueba contra su propio vulnbox.
+2. En cuanto funciona, lo deja en la carpeta de exploits de la máquina 3 (una función que
+   recibe un target y devuelve la flag si la encuentra).
+3. Desde ese momento, automático: cada ronda, máquina 3 corre ESE exploit (y todos los
+   demás que ya tenga) contra las 19 IPs rivales en paralelo, junta las flags nuevas y las
+   manda al jurado en lote.
+4. Si un rival se parcha, ese exploit simplemente deja de darles flags de ÉSE rival — los
+   demás siguen funcionando igual, nadie tiene que intervenir.
+5. Mientras tanto, 1 y 2 quedan libres para buscar el siguiente bug — nunca se quedan
+   "manteniendo" un exploit viejo.
+
+## Protocolo de Defensa + Monitoreo (parchar sin perder puntos)
+
+**Regla de oro:** nunca se reinicia un servicio para parcharlo. Se reemplaza el archivo/
+binario en caliente (atómico), porque casi todo servicio de este tipo lanza un proceso
+nuevo por conexión — reemplazar el archivo alcanza, el listener nunca se cae.
+
+```
+1. Defensa recibe un bug (de 1, 2, o lo encontró ella misma) → decide prioridad si hay varios
+2. Defensa aplica el parche SIN reiniciar (reemplazo atómico del archivo)
+3. Monitoreo verifica dos cosas:
+     (a) el servicio sigue OK (SLA)
+     (b) no cambió NADA más que lo que Defensa tocó a propósito (FIM = integridad de archivos)
+4. ¿Verificado limpio?
+     SÍ → Defensa guarda el backup "+1 parche" → Monitoreo guarda una SEGUNDA copia (respaldo)
+     NO → hay una puerta trasera: investigar ANTES de borrar nada (ese archivo dice CÓMO
+          entraron), avisar a Ataque (el mismo bug sirve contra rivales), Defensa limpia
+          la causa real, se repite el paso 3
+```
+
+**Quién hace qué en los backups — para que no haya dudas:**
+- El **Backup #0** (el original, antes de que nadie toque nada) lo toma Defensa apenas
+  reciben el vulnbox — es el único 100% garantizado limpio.
+- **Defensa** siempre crea y guarda el backup operativo (es quien lo necesita al instante
+  para restaurar rápido).
+- **Monitoreo** nunca crea un backup por su cuenta. Solo (a) certifica que está limpio antes
+  de que valga como punto de restauración, y (b) guarda una segunda copia como respaldo, en
+  caso de que la máquina de Defensa falle en medio del juego.
+
+**Reglas de las alertas (para que sirvan de verdad, no sean ruido):**
+- Toda alerta de un archivo/bug trae la **ruta completa y literal**, nunca descrita — se
+  tiene que poder copiar y pegar directo, cero reescritura a mano.
+- El FIM solo vigila carpetas de código/binarios, nunca carpetas de logs o datos que
+  cambian solos por uso normal — si no, la alerta se ahoga en falsos positivos.
+- Toda alerta sale para las 5 máquinas a la vez, no solo para quien "debería" actuar —
+  Ataque también necesita saber si Monitoreo o Defensa encontraron un bug nuevo.

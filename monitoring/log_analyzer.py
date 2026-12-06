@@ -222,7 +222,7 @@ def main():
                            "¿se cortó el SSH?): reintentando")
                     print(f"{time.strftime('%H:%M:%S')} ⚠️  {msg}")
                     if bus:
-                        bus.send(msg[:200])
+                        bus.send(f"⚠️ LOGS {msg}"[:200])
                         bus.ciego(source, f"{source}: sin logs")
                 caido = True
                 continue
@@ -231,7 +231,7 @@ def main():
                     msg = f"[{source}] se cortó el SSH al vulnbox: no se están leyendo los logs (reintentando)"
                     print(f"{time.strftime('%H:%M:%S')} ⚠️  {msg}")
                     if bus:
-                        bus.send(msg[:200])
+                        bus.send(f"⚠️ LOGS {msg}"[:200])
                         bus.ciego(source, f"{source}: sin logs")
                 caido = True
                 continue
@@ -246,13 +246,13 @@ def main():
                            f"robado de un señuelo: {line[:160]}")
                     print(f"{time.strftime('%H:%M:%S')} 🚨 {msg}")
                     if bus:
-                        bus.send(msg[:300])
+                        bus.send(f"🚨 LOGS {msg}"[:300])
             if flag_re.search(line):
                 print(f"{time.strftime('%H:%M:%S')} ·  [{source}] info: flag en el log: {line[:120]}")
             for alert in analyze_line(line, source, bursts):
                 print(f"{time.strftime('%H:%M:%S')} ⚠️  {alert}")
                 if bus:
-                    bus.send(alert[:200])
+                    bus.send(f"⚠️ LOGS {alert}"[:200])
 
     fuentes = []
     for log_path in args.logs:

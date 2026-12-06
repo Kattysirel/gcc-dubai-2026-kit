@@ -373,7 +373,7 @@ class FlagWatch:
             print(f"           {e}")
         if self.bus and nivel != "INFO":
             try:
-                self.bus.send(f"FLAGWATCH {msg}"[:400])
+                self.bus.send(f"{icono} FLAGWATCH {msg}"[:400])
             except OSError:
                 pass
 

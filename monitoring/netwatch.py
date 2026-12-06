@@ -201,7 +201,7 @@ class NetWatch:
             print(f"           {e}")
         if self.bus:
             try:
-                self.bus.send(f"RED {msg}"[:400])
+                self.bus.send(f"{'🚨' if nivel == 'ROJO' else '🟡'} RED {msg}"[:400])
             except OSError:
                 pass
         return True

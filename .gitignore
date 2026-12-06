@@ -32,3 +32,4 @@ monitoring/fim_evidencia/
 monitoring/docker_baseline.json
 monitoring/docker_normales.txt
 monitoring/trampas.json
+monitoring/alertas_log.jsonl

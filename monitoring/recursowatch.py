@@ -221,7 +221,7 @@ class RecursoWatch:
             print(f"           {e}")
         if self.bus and al_bus:
             try:
-                self.bus.send(f"RECURSOS {msg}"[:400])
+                self.bus.send(f"{icono} RECURSOS {msg}"[:400])
             except OSError:
                 pass
 

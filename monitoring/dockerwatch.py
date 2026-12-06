@@ -201,7 +201,7 @@ class DockerWatch:
                 print(f"           {e}")
             if self.bus:
                 try:
-                    self.bus.send(f"DOCKER {msg}"[:400])
+                    self.bus.send(f"{icono} DOCKER {msg}"[:400])
                 except OSError:
                     pass
             return True

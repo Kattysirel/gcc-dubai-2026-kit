@@ -217,7 +217,7 @@ class ProcWatch:
             print(f"           {e}")
         if self.bus:
             try:
-                self.bus.send(f"PROCESOS {msg}"[:400])
+                self.bus.send(f"{icono} PROCESOS {msg}"[:400])
             except OSError:
                 pass
         return True

@@ -183,7 +183,7 @@ class Vigia:
             print(f"           {e}")
         if self.bus:
             try:
-                self.bus.send(f"TRAMPA {msg}"[:400])
+                self.bus.send(f"{icono} TRAMPA {msg}"[:400])
             except OSError:
                 pass
 

@@ -15,6 +15,11 @@ mensaje sin firma válida simplemente se ignora.
 Uso:
     # en la máquina de Defensa (y Ataque, si quieren verlas también), dejar corriendo:
     python alerts.py listen --secret-file secret.txt
+    python alerts.py listen --secret-file secret.txt --minimo CRITICA   # solo lo urgente
+
+    Colores por gravedad (🚨 crítica suena y saca notificación del escritorio si hay
+    notify-send), las repetidas se juntan en una línea por minuto, y todo queda en
+    alertas_log.jsonl (lo lee dashboard.py).
 
     # en la máquina de Monitoreo, para mandar una alerta puntual:
     python alerts.py send "servicio_2 paso a DOWN en ronda 14" --secret-file secret.txt
@@ -121,12 +126,151 @@ class AlertBus:
             yield time.strftime("%H:%M:%S"), payload.decode("utf-8", errors="replace"), addr[0]
 
 
+# ---------- item 11: recibir alertas de forma útil (gravedad, sonido, repetidas, historial) ----------
+CRITICA, AVISO, OK, INFO = "CRITICA", "AVISO", "OK", "INFO"
+NIVEL = {CRITICA: 3, AVISO: 2, OK: 1, INFO: 0}
+COLOR = {CRITICA: "\033[1;31m", AVISO: "\033[1;33m", OK: "\033[1;32m", INFO: "\033[2m"}
+ICONO = {CRITICA: "🚨", AVISO: "🟡", OK: "✅", INFO: "·"}
+
+_PALABRAS_OK = ("RECUPERÓ", "volvió", "otra vez", "vuelve a", "arrancó por fin")
+_PALABRAS_CRITICA = ("NOS ESTÁN EXPLOTANDO", "flag(s) perdidas", "flags perdidas", "DOWN", "MUMBLE",
+                     "CORRUPT", "NO PUEDO", "DEJÓ DE", "TRAMPA")
+
+
+def clasificar(msg: str) -> tuple[str, str]:
+    """(gravedad, origen) de una alerta. Los vigías ponen el ícono al principio; para los
+    mensajes sin ícono (sla_monitor, scoreboard_monitor, los mandados a mano) se usan
+    palabras clave."""
+    t = msg.lstrip()
+    gravedad = None
+    if t.startswith("EQUIPO "):  # a mano: "EQUIPO laptop5: 🚨 texto" (el ícono es opcional)
+        quien, _, resto = t.partition(": ")
+        g, _ = clasificar(resto)
+        return g, "EQUIPO"
+    for icono, g in (("🚨", CRITICA), ("✅", OK), ("🟢", OK), ("🔄", AVISO), ("🟡", AVISO), ("⚠", AVISO)):
+        if t.startswith(icono):
+            gravedad = g
+            t = t[len(icono):].lstrip("️ ").lstrip()
+            break
+    palabra = t.split(" ", 1)[0].rstrip(":")
+    if palabra in ("FIM", "DOCKER", "TRAMPA", "FLAGWATCH", "PROCESOS", "RED", "RECURSOS", "LOGS",
+                   "SLA", "JURADO", "VIGÍA", "EQUIPO"):
+        origen = palabra
+    elif "scoreboard" in t.lower() or "flag(s)" in t or "EXPLOTANDO" in t:
+        origen = "JURADO"
+    elif "flagwatch" in t:
+        origen = "FLAGWATCH"
+    else:
+        origen = "OTRO"
+    if gravedad is None:
+        if any(k in t for k in _PALABRAS_OK):
+            gravedad = OK
+        elif any(k in t for k in _PALABRAS_CRITICA):
+            gravedad = CRITICA
+        else:
+            gravedad = AVISO
+    return gravedad, origen
+
+
+def cuerpo(msg: str) -> str:
+    """El texto sin el ícono ni la palabra de origen del principio (ya se muestran aparte)."""
+    t = msg.lstrip()
+    for icono in ("🚨", "✅", "🟢", "🔄", "🟡", "⚠"):
+        if t.startswith(icono):
+            t = t[len(icono):].lstrip("\ufe0f ").lstrip()
+            break
+    palabra, _, resto = t.partition(" ")
+    if palabra.rstrip(":") in ("FIM", "DOCKER", "TRAMPA", "FLAGWATCH", "PROCESOS", "RED", "RECURSOS",
+                               "LOGS", "EQUIPO") and resto:
+        return resto
+    return t
+
+
+def _forma(msg: str) -> str:
+    """Mensaje sin números (pids, puertos, horas, conteos): dos alertas con la misma forma
+    son "la misma alerta repetida"."""
+    import re
+    return re.sub(r"\d+", "#", msg)[:120]
+
+
+class Receptor:
+    """Muestra alertas con color por gravedad, suena con las críticas, junta las repetidas
+    (misma forma en VENTANA s) en una sola línea de resumen y guarda todo en un .jsonl."""
+    VENTANA = 60.0
+
+    def __init__(self, minimo: str = INFO, sonido: bool = True, log: str | None = None,
+                 color: bool = True):
+        import shutil
+        self.minimo = NIVEL[minimo]
+        self.sonido = sonido
+        self.color = color
+        self.notify = shutil.which("notify-send") if sonido else None
+        self.log = open(log, "a", encoding="utf-8") if log else None
+        self.repes: dict[str, list] = {}  # forma -> [primera_vez, repeticiones calladas, gravedad, origen, último msg]
+        self.lock = threading.Lock()
+
+    def recibir(self, ts: str, msg: str, ip: str) -> dict:
+        import json
+        import subprocess
+        gravedad, origen = clasificar(msg)
+        ahora = time.time()
+        d = {"t": ahora, "hora": ts, "ip": ip, "gravedad": gravedad, "origen": origen, "msg": msg}
+        if self.log:
+            self.log.write(json.dumps(d, ensure_ascii=False) + "\n")
+            self.log.flush()
+        with self.lock:
+            self._vaciar(ahora)
+            forma = _forma(msg)
+            r = self.repes.get(forma)
+            if r is not None:
+                r[1] += 1
+                r[4] = msg
+                d["repetida"] = True
+                return d
+            self.repes[forma] = [ahora, 0, gravedad, origen, msg]
+        if NIVEL[gravedad] >= self.minimo:
+            self._mostrar(ts, ip, gravedad, origen, msg)
+            if gravedad == CRITICA and self.sonido:
+                print("\a", end="", flush=True)
+                if self.notify:
+                    try:
+                        subprocess.Popen([self.notify, "-u", "critical", f"🚨 {origen}", msg[:200]],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    except OSError:
+                        pass
+        return d
+
+    def _vaciar(self, ahora: float):
+        for forma, (t0, n, g, o, ult) in list(self.repes.items()):
+            if ahora - t0 >= self.VENTANA:
+                del self.repes[forma]
+                if n and NIVEL[g] >= self.minimo:
+                    self._mostrar(time.strftime("%H:%M:%S"), "", g, o,
+                                  f"(+{n} {'repetida' if n == 1 else 'repetidas'} en {self.VENTANA:.0f}s; "
+                                  f"la última: {cuerpo(ult)[:150]})")
+
+    def tic(self):
+        with self.lock:
+            self._vaciar(time.time())
+
+    def _mostrar(self, ts, ip, gravedad, origen, msg):
+        linea = f"{ts} {ICONO[gravedad]} {origen:<9} {cuerpo(msg)}" + (f"  [{ip}]" if ip else "")
+        if self.color:
+            linea = COLOR[gravedad] + linea + "\033[0m"
+        print(linea, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["send", "listen"])
     parser.add_argument("message", nargs="?", help="texto de la alerta (solo para send)")
     parser.add_argument("--secret-file", default="secret.txt")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--minimo", choices=[INFO, OK, AVISO, CRITICA], default=INFO,
+                        help="listen: mostrar solo desde esta gravedad (p.ej. CRITICA para Ataque)")
+    parser.add_argument("--sin-sonido", action="store_true", help="listen: no sonar con las críticas")
+    parser.add_argument("--log", default="alertas_log.jsonl",
+                        help="listen: historial de todas las alertas recibidas; '' para no guardar")
     args = parser.parse_args()
 
     with open(args.secret_file, "r", encoding="utf-8") as f:
@@ -136,12 +280,28 @@ def main():
     if args.action == "send":
         if not args.message:
             parser.error("send necesita un mensaje")
-        bus.send(args.message)
+        # los mensajes a mano van marcados como del equipo y de qué laptop salieron
+        bus.send(f"EQUIPO {socket.gethostname()}: {args.message}")
         print(f"[enviado] {args.message}")
     else:
-        print(f"[*] Escuchando alertas del equipo en el puerto {args.port}... (Ctrl+C para salir)")
-        for ts, msg, src_ip in bus.listen():
-            print(f"{ts} [{src_ip}] {msg}")
+        import sys
+        sys.stdout.reconfigure(line_buffering=True)
+        rec = Receptor(minimo=args.minimo, sonido=not args.sin_sonido, log=args.log or None,
+                       color=sys.stdout.isatty())
+
+        def reloj():
+            while True:
+                time.sleep(5)
+                rec.tic()
+
+        threading.Thread(target=reloj, daemon=True).start()
+        print(f"[*] Escuchando alertas del equipo en el puerto {args.port} "
+              f"(desde {args.minimo}; repetidas se juntan cada {Receptor.VENTANA:.0f}s). Ctrl+C para salir.")
+        try:
+            for ts, msg, src_ip in bus.listen():
+                rec.recibir(ts, msg, src_ip)
+        except KeyboardInterrupt:
+            rec.tic()
 
 
 if __name__ == "__main__":

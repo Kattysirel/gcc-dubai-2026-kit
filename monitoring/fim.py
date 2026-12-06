@@ -315,7 +315,7 @@ class FimWatch:
             print(f"           {e}")
         if self.bus:
             try:
-                self.bus.send(f"FIM {msg}"[:400])
+                self.bus.send(f"{icono} FIM {msg}"[:400])
             except OSError:
                 pass
         return True

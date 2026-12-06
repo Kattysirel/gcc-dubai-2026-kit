@@ -25,4 +25,4 @@ if [ -z "$LATEST" ]; then
 fi
 
 echo "[*] Último backup encontrado: $LATEST"
-"$DIR/../backup/restore.sh" "$LATEST" "$REMOTE" "$(dirname "$REMOTE_PATH")"
+bash "$DIR/../backup/restore.sh" "$LATEST" "$REMOTE" "$(dirname "$REMOTE_PATH")"

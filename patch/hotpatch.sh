@@ -33,7 +33,7 @@ if [ ! -f "$LOCAL_FILE" ]; then
 fi
 
 echo "[*] Backup del archivo actual antes de parchar..."
-"$DIR/../backup/backup.sh" "$REMOTE" "$REMOTE_PATH" || echo "  (backup falló o es un archivo suelto, sigo igual)"
+bash "$DIR/../backup/backup.sh" "$REMOTE" "$REMOTE_PATH" || echo "  (backup falló o es un archivo suelto, sigo igual)"
 
 TMP_REMOTE="${REMOTE_PATH}.new.$$"
 echo "[*] Subiendo $LOCAL_FILE -> $REMOTE:$TMP_REMOTE ..."

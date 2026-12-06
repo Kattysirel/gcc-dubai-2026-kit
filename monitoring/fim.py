@@ -676,6 +676,8 @@ class FimWatch:
                 if fallando:
                     self.alertar("VERDE", "fim vuelve a leer el vulnbox", clave=f"ok:{time.time()}")
                     fallando = False
+                    if self.bus:
+                        self.bus.ve("vulnbox")
                 self.analizar(foto)
                 if time.time() - ultimo > 60:
                     pend = f", {len(self.activos)} cambio(s) ya avisado(s)" if self.activos else ""
@@ -688,6 +690,8 @@ class FimWatch:
                     self.alertar("ROJO", f"fim NO PUEDE leer el vulnbox (esto NO significa que haya "
                                          f"cambios): {e}", clave=f"f:{time.time()}")
                     fallando = True
+                    if self.bus:
+                        self.bus.ciego("vulnbox", f"no puede leer el vulnbox: {e}")
             time.sleep(self.args.intervalo)
 
 
@@ -719,6 +723,8 @@ def main():
         from alerts import AlertBus
 
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
+
+        bus.latir(f"fim {args.ssh or 'local'}")
 
     rem = Remoto(None if args.local else args.ssh, "fim")
     rem.preparar("no se leen archivos de root (shadow, sudoers...) ni los contenedores")

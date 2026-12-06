@@ -494,6 +494,8 @@ class RecursoWatch:
                 if fallando:
                     self.imprimir(0, "recursowatch vuelve a leer el vulnbox")
                     fallando = False
+                    if self.bus:
+                        self.bus.ve("vulnbox")
                 self.analizar(f)
                 if time.time() - ultimo > 60:
                     print(f"{time.strftime('%H:%M:%S')} · {self.resumen(f)}")
@@ -502,6 +504,8 @@ class RecursoWatch:
                 if not fallando:
                     self.imprimir(2, f"recursowatch NO PUEDE leer el vulnbox: {e}")
                     fallando = True
+                    if self.bus:
+                        self.bus.ciego("vulnbox", f"no puede leer el vulnbox: {e}")
             time.sleep(self.args.intervalo)
 
 
@@ -520,6 +524,8 @@ def main():
         from alerts import AlertBus
 
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
+
+        bus.latir(f"recursowatch {args.ssh or 'local'}")
 
     rem = Remoto(None if args.local else args.ssh, "recursowatch")
     rem.preparar("se ve todo igual; solo `docker stats` necesita sudo o el grupo docker")

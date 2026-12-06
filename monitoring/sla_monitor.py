@@ -281,6 +281,7 @@ def main():
 
         with open(args.alert_secret, "r", encoding="utf-8") as f:
             bus = AlertBus(f.read().strip())
+        bus.latir("sla")
 
     monitor = Monitor(cfg, bus=bus, log_path=args.log or None,
                       color=not args.sin_color and sys.stdout.isatty())

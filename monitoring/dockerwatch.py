@@ -444,6 +444,8 @@ class DockerWatch:
                                       " (se revisa también lo que pasó mientras estuvo cortado)",
                              clave=f"ev-ok {time.time()}")
                 caido = False
+                if self.bus:
+                    self.bus.ve("eventos")
             assert proc.stdout is not None
             for linea in proc.stdout:
                 try:
@@ -459,6 +461,8 @@ class DockerWatch:
                 self.alertar("ROJO", "dockerwatch dejó de recibir eventos de Docker (docker exec no se "
                                      "vería): reintentando", clave=f"ev-caido {time.time()}")
                 caido = True
+                if self.bus:
+                    self.bus.ciego("eventos", "no recibe eventos de Docker (docker exec no se vería)")
             time.sleep(3)
 
     # ---------- bucle ----------
@@ -474,6 +478,8 @@ class DockerWatch:
                 if fallando:
                     self.alertar("VERDE", "dockerwatch vuelve a leer el vulnbox", clave=f"ok:{time.time()}")
                     fallando = False
+                    if self.bus:
+                        self.bus.ve("vulnbox")
                 self.analizar(foto)
                 if time.time() - ultimo > 60:
                     arriba = sum(1 for c in foto.values() if c["estado"] == "running")
@@ -484,6 +490,8 @@ class DockerWatch:
                 if not fallando:
                     self.alertar("ROJO", f"dockerwatch NO PUEDE leer el vulnbox: {e}", clave=f"f:{time.time()}")
                     fallando = True
+                    if self.bus:
+                        self.bus.ciego("vulnbox", f"no puede leer el vulnbox: {e}")
             time.sleep(self.args.intervalo)
 
 
@@ -506,6 +514,8 @@ def main():
         from alerts import AlertBus
 
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
+
+        bus.latir(f"dockerwatch {args.ssh or 'local'}")
 
     rem = Remoto(None if args.local else args.ssh, "dockerwatch")
     rem.preparar("se usa Docker sin sudo (funciona si el usuario está en el grupo docker)")

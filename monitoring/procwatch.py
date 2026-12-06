@@ -410,6 +410,8 @@ class ProcWatch:
                     self.alertar("AMARILLO", "procwatch vuelve a leer el vulnbox",
                                  clave=f"ok:{time.time()}")
                     fallando = False
+                    if self.bus:
+                        self.bus.ve("vulnbox")
                 self.analizar(procs)
                 if time.time() - ultimo_latido > 30:
                     print(f"{time.strftime('%H:%M:%S')} · sin novedad nueva ({len(procs)} procesos)")
@@ -419,6 +421,8 @@ class ProcWatch:
                     self.alertar("ROJO", f"procwatch NO PUEDE leer el vulnbox: {e}",
                                  clave=f"falla:{time.time()}")
                     fallando = True
+                    if self.bus:
+                        self.bus.ciego("vulnbox", f"no puede leer el vulnbox: {e}")
             time.sleep(self.args.intervalo)
 
 
@@ -443,6 +447,8 @@ def main():
         from alerts import AlertBus
 
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
+
+        bus.latir(f"procwatch {args.ssh or 'local'}")
 
     rem = Remoto(None if args.local else args.ssh, "procwatch")
     rem.preparar("no se ven los ejecutables de otros usuarios")

@@ -233,10 +233,14 @@ class Vigia:
                 if not fallando:
                     self.alertar("ROJO", f"trampas NO PUEDE leer el vulnbox: {e}")
                     fallando = True
+                    if self.bus:
+                        self.bus.ciego("vulnbox", f"no puede leer el vulnbox: {e}")
                 continue
             if fallando:
                 self.alertar("VERDE", "trampas vuelve a leer el vulnbox")
                 fallando = False
+                if self.bus:
+                    self.bus.ve("vulnbox")
             for r in self.rutas:
                 antes, st = self.estado.get(r), ahora.get(r)
                 if antes is not None and st is None:
@@ -269,6 +273,8 @@ def cmd_vigilar(args):
         from alerts import AlertBus
 
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
+
+        bus.latir(f"trampas {args.ssh or 'local'}")
     rem = Remoto(None if args.local else args.ssh, "trampas")
     rem.preparar("no se pueden ver ni resetear los señuelos de /root")
     try:

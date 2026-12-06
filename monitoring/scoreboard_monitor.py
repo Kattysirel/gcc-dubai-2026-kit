@@ -326,11 +326,15 @@ class Lector:
                     self._alertar(f"scoreboard legible otra vez (estuvo caído "
                                   f"{time.time() - self.fallando_desde:.0f}s)")
                     self.fallando_desde = None
+                    if self.bus:
+                        self.bus.ve("scoreboard")
                 self.procesar(foto)
             except (urllib.error.URLError, OSError, ValueError, RuntimeError, KeyError) as e:
                 if self.fallando_desde is None:
                     self.fallando_desde = time.time()
                     self._alertar(f"NO PUEDO LEER EL SCOREBOARD: {type(e).__name__}: {e}")
+                    if self.bus:
+                        self.bus.ciego("scoreboard", "scoreboard ilegible")
                 else:
                     print(f"{time.strftime('%H:%M:%S')} (scoreboard sigue sin responder: {e})")
             if una_vez:
@@ -362,6 +366,7 @@ def main():
 
         with open(args.alert_secret, "r", encoding="utf-8") as f:
             bus = AlertBus(f.read().strip())
+        bus.latir("scoreboard")
 
     lector = Lector(cfg, bus=bus, log_path=args.log or None, sla_log=args.sla_log or None,
                     color=not args.sin_color and sys.stdout.isatty())

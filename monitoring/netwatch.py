@@ -339,6 +339,8 @@ class NetWatch:
                 if fallando:
                     self.alertar("AMARILLO", "netwatch vuelve a leer el vulnbox", clave=f"ok:{time.time()}")
                     fallando = False
+                    if self.bus:
+                        self.bus.ve("vulnbox")
                 self.analizar(socks)
                 if time.time() - ultimo > 30:
                     n_esc = sum(1 for s in socks if s.estado in ("LISTEN", "UNCONN"))
@@ -349,6 +351,8 @@ class NetWatch:
                 if not fallando:
                     self.alertar("ROJO", f"netwatch NO PUEDE leer el vulnbox: {e}", clave=f"f:{time.time()}")
                     fallando = True
+                    if self.bus:
+                        self.bus.ciego("vulnbox", f"no puede leer el vulnbox: {e}")
             time.sleep(self.args.intervalo)
 
 
@@ -371,6 +375,8 @@ def main():
         from alerts import AlertBus
 
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
+
+        bus.latir(f"netwatch {args.ssh or 'local'}")
 
     rem = Remoto(None if args.local else args.ssh, "netwatch")
     rem.preparar("no se ve qué proceso es dueño de cada conexión ni los contenedores")

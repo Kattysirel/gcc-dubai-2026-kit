@@ -664,6 +664,7 @@ def main():
         from alerts import AlertBus
 
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
+        bus.latir(f"flagwatch {args.ssh or 'local'}")
 
     fw = FlagWatch(args, bus)
     # un `kill` (SIGTERM) se trata como Ctrl+C: así se guarda lo capturado y el resumen
@@ -673,6 +674,10 @@ def main():
         print(f"{time.strftime('%H:%M:%S')} {msg}")
         if bus:
             bus.send(msg[:200])
+            if "dejó de recibir" in msg:
+                bus.ciego("captura", "sin tráfico capturado")
+            elif "volvió a capturar" in msg:
+                bus.ve("captura")
 
     print(f"[*] flagwatch — formato de flag: {args.regex} · solo observa, no bloquea nada")
     if fw.puertos_servicio:

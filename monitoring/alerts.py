@@ -31,6 +31,7 @@ import hashlib
 import hmac
 import os
 import socket
+import threading
 import time
 from collections import deque
 
@@ -43,10 +44,34 @@ MAGIC = b"GCCKIT1"  # para descartar basura/broadcast ajeno de un vistazo
 COPIAS = 3
 
 
+LATIDO = "LATIDO|"  # mensajes "sigo vivo" de los vigías (ver latidos.py); no son alertas
+
+
 class AlertBus:
     def __init__(self, secret: str, port: int = DEFAULT_PORT):
         self.key = secret.encode("utf-8")
         self.port = port
+        self.ciegos: dict[str, str] = {}  # por qué el vigía está vivo pero sin poder mirar
+
+    # ---------- latido (item 10: vigilar al propio monitoreo) ----------
+    def latir(self, nombre: str, intervalo: float = 10.0):
+        """Manda "sigo vivo" cada `intervalo` segundos en segundo plano, con el estado
+        (ok, o ciego + motivo). latidos.py avisa si un vigía deja de latir."""
+        host, pid = socket.gethostname(), os.getpid()
+
+        def bucle():
+            while True:
+                estado = "ok" if not self.ciegos else "ciego: " + "; ".join(self.ciegos.values())
+                self.send(f"{LATIDO}{nombre}|{host}|{pid}|{intervalo:g}|{estado}"[:400])
+                time.sleep(intervalo)
+
+        threading.Thread(target=bucle, daemon=True).start()
+
+    def ciego(self, clave: str, motivo: str):
+        self.ciegos[clave] = motivo[:150]
+
+    def ve(self, clave: str):
+        self.ciegos.pop(clave, None)
 
     def _sign(self, payload: bytes) -> bytes:
         return hmac.new(self.key, payload, hashlib.sha256).digest()
@@ -66,8 +91,9 @@ class AlertBus:
         finally:
             sock.close()
 
-    def listen(self):
-        """Generador: produce (timestamp, mensaje) por cada alerta válida recibida."""
+    def listen(self, latidos: bool = False):
+        """Generador: produce (timestamp, mensaje, ip) por cada alerta válida recibida.
+        Los latidos de los vigías se saltan, salvo con latidos=True (latidos.py)."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("", self.port))
@@ -90,6 +116,8 @@ class AlertBus:
                 continue  # copia repetida de una alerta que ya mostramos
             vistos.append(mid)
             payload = texto
+            if not latidos and payload.startswith(LATIDO.encode()):
+                continue
             yield time.strftime("%H:%M:%S"), payload.decode("utf-8", errors="replace"), addr[0]
 
 

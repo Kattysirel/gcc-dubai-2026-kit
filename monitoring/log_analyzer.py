@@ -196,6 +196,7 @@ def main():
 
         with open(args.alert_secret, "r", encoding="utf-8") as f:
             bus = AlertBus(f.read().strip())
+        bus.latir(f"logs {args.remote or 'local'}")
 
     bursts: dict[str, deque] = defaultdict(deque)
 
@@ -222,6 +223,7 @@ def main():
                     print(f"{time.strftime('%H:%M:%S')} ⚠️  {msg}")
                     if bus:
                         bus.send(msg[:200])
+                        bus.ciego(source, f"{source}: sin logs")
                 caido = True
                 continue
             if line == "__SSH_CAIDO__":
@@ -230,11 +232,14 @@ def main():
                     print(f"{time.strftime('%H:%M:%S')} ⚠️  {msg}")
                     if bus:
                         bus.send(msg[:200])
+                        bus.ciego(source, f"{source}: sin logs")
                 caido = True
                 continue
             if caido:
                 print(f"{time.strftime('%H:%M:%S')} ✅ [{source}] leyendo logs otra vez")
                 caido = False
+                if bus:
+                    bus.ve(source)
             for valor, desc in trampas_al_dia().items():
                 if valor in line:
                     msg = (f"[{source}] apareció un valor TRAMPA en el log ({desc}) — alguien usó algo "

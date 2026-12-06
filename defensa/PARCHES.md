@@ -149,6 +149,202 @@ Primero: `binparche.py info BIN` (protecciones y funciones peligrosas) y
 Cada `bytes` exige `--viejo` (los bytes que deben estar ahí): imposible parchar en el lugar
 equivocado. La salida va a otro archivo; el original nunca se toca.
 
+## 11. JWT a fondo (none, confusión de clave, jwk, kid)
+
+Una sola línea cierra las cuatro variantes: algoritmo fijo y clave fija del servidor.
+
+```python
+data = jwt.decode(tok, options={"verify_signature": False})        # antes (o leer alg/jwk/kid del header)
+data = jwt.decode(tok, SERVER_KEY, algorithms=["HS256"])            # después
+```
+```js
+jwt.verify(tok, key)                                                 // antes
+jwt.verify(tok, SERVER_KEY, { algorithms: ["HS256"] })               // después
+```
+- **Confusión RS256/HS256**: si el servicio usa RSA, `algorithms=["RS256"]` con la pública; nunca
+  dejar que la pública sirva como secreto HMAC.
+- **jwk / jku en el header**: ignorarlos; la clave sale del servidor, nunca del token.
+- **kid**: usarlo solo como índice de un diccionario fijo (`KEYS[kid]`), nunca como ruta de
+  archivo ni dentro de SQL.
+- Mismo algoritmo que ya usa el checker: si firma HS256 y se exige RS256, MUMBLE.
+
+## 12. NoSQL injection (Mongo)
+
+```python
+users.find_one({"user": req.json["user"], "pass": req.json["pass"]})       # antes: {"pass": {"$ne": 1}} entra
+u, p = req.json.get("user"), req.json.get("pass")
+if not isinstance(u, str) or not isinstance(p, str): abort(400)            # después
+users.find_one({"user": u, "pass": p})
+```
+Node: `String(req.body.pass)` o rechazar objetos. Nunca `$where` con texto del usuario.
+
+## 13. Mass-assignment / auth bypass por campos del cliente
+
+```python
+user.update(**request.json)                       # antes: manda {"role": "admin"}
+user.update(**{k: v for k, v in request.json.items() if k in ("name", "bio")})   # después
+```
+Nunca decidir permisos con `role`, `is_admin`, `user_id` que vengan en el body, la query o una
+cookie sin firmar: sacarlos de la sesión del servidor.
+
+## 14. Cookie manipulable / sesión predecible
+
+- Cookie tipo `user=alice` o base64/XOR de un JSON: firmarla (`itsdangerous`, o HMAC con
+  `hmac.compare_digest` al verificar) **sin cambiar su contenido**, para que el checker siga
+  funcionando tras iniciar sesión de nuevo.
+- IDs de sesión `md5(usuario)`, contador o `time()`: `secrets.token_urlsafe(32)`.
+- Igual que el secreto (sección 2): invalida las sesiones viejas; `aplicar` lo comprueba.
+
+## 15. Confiar en cabeceras (X-Forwarded-For, X-Real-IP, Host)
+
+```python
+if request.headers.get("X-Forwarded-For") == "127.0.0.1": allow()     # antes
+if request.remote_addr == "127.0.0.1": allow()                        # después
+```
+Si hay nginx delante, solo cuenta la IP que pone nginx, no la que trae el cliente.
+Ojo: con un proxy local delante, `remote_addr` es siempre 127.0.0.1; entonces el "solo local"
+debe cambiar por autenticación real.
+
+## 16. Normalización de rutas (autorizar antes de normalizar)
+
+Síntoma: `/admin` bloqueado pero `/Admin`, `//admin`, `/./admin`, `/admin/`, `/%61dmin` pasan.
+
+```python
+if request.path.startswith("/admin"): require_admin()                 # antes
+p = posixpath.normpath(unquote(request.path)).lower()                 # después
+if p == "/admin" or p.startswith("/admin/"): require_admin()
+```
+Mejor aún: poner el control dentro de la vista (decorador), no en un filtro por texto de ruta.
+
+## 17. Lógica de negocio (cantidades, precios, saldos)
+
+- Rechazar negativos, cero y desbordes: `if not (1 <= qty <= 100): abort(400)`.
+- Precio y total siempre del servidor, nunca del formulario.
+- Pasos obligatorios (pagar antes de recibir, verificar antes de reset): comprobar el estado en
+  el servidor en cada paso.
+
+## 18. Race condition / TOCTOU
+
+```python
+if user.balance >= amount:                         # antes: dos peticiones a la vez gastan dos veces
+    user.balance -= amount
+cur.execute("UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?",
+            (amount, uid, amount))                 # después: atómico
+if cur.rowcount == 0: abort(400)
+```
+Sin SQL: un `threading.Lock()` alrededor de comprobar+modificar. Cupones/canje de un solo uso:
+`UPDATE ... WHERE used = 0` y mirar `rowcount`.
+
+## 19. LDAP injection
+
+```python
+f"(&(uid={user})(userPassword={pw}))"                               # antes: user = "*)(uid=*"
+from ldap3.utils.conv import escape_filter_chars                     # después
+f"(&(uid={escape_filter_chars(user)})(userPassword={escape_filter_chars(pw)}))"
+```
+Rechazar `*` en campos que nunca lo llevan.
+
+## 20. XPath injection
+
+```python
+root.xpath(f"//user[name='{n}' and pass='{p}']")                     # antes
+root.xpath("//user[name=$n and pass=$p]", n=n, p=p)                  # después (lxml)
+```
+
+## 21. XXE (entidades externas en XML)
+
+```python
+etree.fromstring(data)                                               # antes
+etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))  # después (lxml)
+# o: import defusedxml.ElementTree as ET; ET.fromstring(data)
+```
+PHP: no pasar `LIBXML_NOENT` ni `LIBXML_DTDLOAD`. Java: `factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)`.
+
+## 22. SSRF (el servidor pide URLs del usuario)
+
+```python
+r = requests.get(url)                                                # antes: http://127.0.0.1:5000/admin
+host = urlparse(url).hostname                                        # después
+ip = ipaddress.ip_address(socket.gethostbyname(host))
+if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved: abort(400)
+r = requests.get(url, allow_redirects=False, timeout=5)
+```
+Solo `http`/`https` (fuera `file://`, `gopher://`). `allow_redirects=False` porque una
+redirección puede llevar a 127.0.0.1. Si el checker usa una URL interna a propósito, permitir
+solo esa (lista blanca).
+
+## 23. GraphQL
+
+- Si el bug es que una query devuelve datos de otros: es un IDOR (sección 1) dentro del resolver.
+- Introspección fuera (graphene: `validation_rules=[DisableIntrospection]`), salvo que el
+  checker la use (mirar el tráfico).
+- Limitar la profundidad o la cantidad de alias si el ataque es por consultas anidadas.
+
+## 24. SSI / plantillas del lado del servidor viejas
+
+No guardar texto del usuario en archivos `.shtml` ni en lo que el servidor procesa con SSI;
+escapar `<!--#` (`html.escape`) antes de guardar.
+
+## 25. Format string en lenguajes de alto nivel
+
+```python
+template = request.args["fmt"]; template.format(user=user)           # antes: "{user.__class__...}"
+"Hola {name}".format(name=request.args["name"])                      # después: la plantilla es nuestra
+```
+Lo mismo con `%`: el usuario aporta valores, nunca la plantilla. (C/binarios: sección 10.)
+
+## 26. Unicode / normalización
+
+Síntoma: el filtro bloquea `admin`, pero `ａｄｍｉｎ` (ancho completo) o `admın` se normaliza
+después a `admin`.
+
+```python
+u = unicodedata.normalize("NFKC", name).casefold()                   # normalizar PRIMERO
+if u == "admin": abort(403)                                          # después validar/comparar
+```
+Guardar y comparar siempre la misma forma normalizada.
+
+## 27. Parámetros duplicados (HPP)
+
+Síntoma: `?user=me&user=admin`: el control lee el primero y la acción usa el último (o al revés).
+Leer el parámetro **una sola vez**, en un solo sitio, y pasar ese valor; rechazar si viene
+repetido (`len(request.args.getlist("user")) != 1`).
+
+## 28. Verb tampering (GET/POST/HEAD/PUT)
+
+```python
+@app.route("/admin", methods=["GET", "POST"])
+def admin():
+    if request.method == "POST": require_admin()                      # antes: GET entra sin control
+    require_admin()                                                   # después: en todos los métodos
+```
+PHP: no mezclar `$_GET`/`$_POST`/`$_REQUEST` entre el chequeo y la acción.
+
+## 29. Argument injection (sin shell, pero con opciones)
+
+```python
+subprocess.run(["git", "clone", url])          # antes: url = "--upload-pack=touch /tmp/x"
+if url.startswith("-"): abort(400)             # después
+subprocess.run(["git", "clone", "--", url])
+```
+Vale para `curl`, `tar`, `find`, `zip`, `wget`, `ssh`: `--` antes de los datos del usuario y
+rechazar los que empiecen con `-`.
+
+## 30. Fuerza bruta / OTP / PIN corto
+
+- Fallos por usuario en memoria (`dict` + tiempo): tras 5 fallos, rechazar unos segundos.
+  **Por usuario, no por IP**: el checker y los rivales pueden compartir rango.
+- OTP de 4 dígitos sin límite: invalidar el código tras 3–5 intentos fallidos.
+- Contraseñas por defecto en el código (`admin/admin`): cambiarlas solo si el checker no las usa.
+
+## 31. Endpoints "ocultos" y modo debug
+
+- `/debug`, `/backup`, `/.git`, `/console` (Werkzeug), `/api/internal`: exigir autenticación o
+  quitar la ruta si el checker no la usa (mirar el tráfico).
+- `app.run(debug=True)` / `DEBUG = True`: ponerlo en `False` (la consola Werkzeug es ejecución de
+  código directa). Necesita recarga (`hup`).
+- Que "nadie conoce la ruta" no es una defensa: los rivales la sacan del mismo código fuente.
+
 ---
 
 ## Cuando NO hay parche seguro

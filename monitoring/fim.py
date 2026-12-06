@@ -15,7 +15,11 @@ llave SSH o una tarea programada para volver a entrar. Cada N segundos le pide a
   2. Los lugares donde un atacante se queda a vivir (siempre, sin configurar nada):
      authorized_keys, passwd/shadow/sudoers, cron, servicios de systemd, ld.so.preload,
      .bashrc/.profile, sshd_config, pam... Cualquier cambio ahí es 🚨.
-  3. ADENTRO de cada contenedor Docker, con `docker diff` (qué cambió respecto a la imagen).
+  3. Las carpetas de DATOS de los servicios (--datos: notas, uploads, la base de datos).
+     Ahí el checker escribe cada ronda, así que NO se avisa cada cambio: solo si aparece
+     algo que se puede ejecutar (.php/.sh/..., permisos de ejecución, o que empieza con
+     #!, <?php, ELF...) o si un archivo gana permisos peligrosos. Eso es 🚨.
+  4. ADENTRO de cada contenedor Docker, con `docker diff` (qué cambió respecto a la imagen).
      Lo que el host no ve: una webshell subida dentro del contenedor.
        🚨 aparece un script/binario, o algo en /tmp, /dev/shm...
        🟡 cualquier otro archivo nuevo, cambiado o borrado
@@ -24,12 +28,18 @@ Cada cambio se avisa UNA vez (y se vuelve a avisar si cambia otra vez); si el ar
 a como estaba, también se avisa. Lo que sea normal (la base de datos del servicio, un log)
 se marca una vez en fim_normales.txt, con comodines:   docker web /var/lib/mysql/*
 
+Evidencia: al tomar la foto se guarda en la laptop una copia de cada archivo chico
+(fim_copias/). Cuando algo cambia, la alerta muestra QUÉ líneas cambiaron y deja en
+fim_evidencia/<hora>_<archivo>/ el antes, el después y el diff — aunque el atacante lo borre
+un minuto después. La copia de "antes" sirve para restaurar a mano.
+
 Solo observa: NUNCA restaura ni borra nada. La alerta dice cómo mirar el cambio; restaurar
 (patch/rollback.sh) lo decide una persona.
 
 Uso:
     # primera vez: las carpetas de los servicios EN el vulnbox (quedan guardadas en la foto)
-    python fim.py --ssh usuario@ip-vulnbox --rutas /home/ctf/servicio1 /opt/servicio2 --alert-secret secret.txt
+    python fim.py --ssh usuario@ip-vulnbox --rutas /home/ctf/servicio1 /opt/servicio2 \
+                   --datos /home/ctf/servicio1/uploads /opt/servicio2/data --alert-secret secret.txt
     # las siguientes veces basta:
     python fim.py --ssh usuario@ip-vulnbox --alert-secret secret.txt
     # después de aplicar NOSOTROS un parche, rehacer la foto para que no salga como alerta:
@@ -38,10 +48,16 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import base64
+import difflib
 import fnmatch
+import hashlib
+import io
 import json
+import re
 import shlex
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -88,17 +104,36 @@ EXT_EJECUTABLES = (".php", ".phtml", ".phar", ".jsp", ".jspx", ".asp", ".aspx", 
                    ".py", ".pl", ".rb", ".cgi", ".so", ".elf", ".bin", ".exe")
 CARPETAS_TEMP = ("/tmp/", "/dev/shm/", "/var/tmp/", "/run/user/")
 
+# Cómo empieza un archivo que se puede ejecutar (para las carpetas de datos).
+FIRMAS_EJECUTABLES = [(b"#!", "script (#!)"), (b"\x7fELF", "binario ELF"), (b"<?php", "PHP"),
+                      (b"<?=", "PHP"), (b"<%", "JSP/ASP"), (b"MZ", "ejecutable Windows"),
+                      (b"\xca\xfe\xba\xbe", "clase Java")]
 
-def foto_cmd(rutas: list[str]) -> str:
+TAM_COPIA = 256 * 1024          # copias de "antes" de archivos hasta este tamaño
+TAM_EVIDENCIA = 5 * 1024 * 1024  # evidencia del "después" hasta este tamaño
+MAX_COPIAS_TOTAL = 100 * 1024 * 1024
+MAX_OLFATEO = 200               # archivos nuevos de datos a revisar por vuelta
+
+
+def foto_cmd(rutas: list[str], datos: list[str] | None = None) -> str:
+    datos = datos or []
     svc = " ".join(shlex.quote(r) for r in rutas)
     sis = " ".join(SISTEMA)  # sin comillas a propósito: /home/* lo expande el shell
-    meta = r"\( -type f -o -type l \) -printf '%m %U %G %s %y\t%p\t%l\n' 2>/dev/null"
+    dat = " ".join(shlex.quote(r) for r in datos)
+    # las carpetas de datos se saltan al recorrer las de servicios (si están adentro)
+    poda = ""
+    if datos:
+        poda = r"\( " + " -o ".join(f"-path {shlex.quote(d.rstrip('/'))}" for d in datos) + r" \) -prune -o "
+    meta = r"\( -type f -o -type l \) -printf '%m %U %G %s %y\t%p\t%l\n'"
     partes = ["echo __FIM_OK__"]
-    for zona, lista in (("svc", svc), ("sis", sis)):
+    for zona, lista, con_hash in (("svc", svc, True), ("sis", sis, True), ("dat", dat, False)):
         if not lista:
             continue
-        partes += [f"echo '##META {zona}'", f"find {lista} {meta}",
-                   f"echo '##HASH {zona}'", f"find {lista} -type f -exec sha256sum {{}} + 2>/dev/null"]
+        p = poda if zona == "svc" else ""
+        partes += [f"echo '##META {zona}'", f"find {lista} {p}{meta} 2>/dev/null"]
+        if con_hash:
+            partes += [f"echo '##HASH {zona}'",
+                       f"find {lista} {p}-type f -exec sha256sum {{}} + 2>/dev/null"]
     partes.append(
         "if command -v docker >/dev/null 2>&1; then "
         "for c in $(docker ps --format '{{.Names}}' 2>/dev/null); do "
@@ -106,11 +141,59 @@ def foto_cmd(rutas: list[str]) -> str:
     return "; ".join(partes)
 
 
-def tomar_foto(rem: Remoto, rutas: list[str]) -> dict:
-    rc, out, err = rem.correr(foto_cmd(rutas), timeout=120)
+def leer_archivos(rem: Remoto, rutas: list[str], tam_max: int, primeros: int = 0) -> dict[str, bytes]:
+    """Trae del vulnbox el contenido de varios archivos (solo lectura), de a tandas.
+    Con `primeros` > 0 trae solo esa cantidad de bytes del principio de cada uno."""
+    leidos: dict[str, bytes] = {}
+    lector = f"head -c {primeros} \"$f\"" if primeros else "cat \"$f\""
+    for i in range(0, len(rutas), 100):
+        tanda = " ".join(shlex.quote(r) for r in rutas[i:i + 100])
+        cmd = (f"for f in {tanda}; do [ -f \"$f\" ] || continue; "
+               f"[ \"$(stat -c %s \"$f\" 2>/dev/null || echo 0)\" -le {tam_max} ] || [ {primeros} -gt 0 ] || continue; "
+               f"printf '##F %s\\n' \"$f\"; {lector} 2>/dev/null | base64 -w0; echo; done")
+        rc, out, err = rem.correr(cmd, timeout=120)
+        lineas = out.split("\n")
+        for j, l in enumerate(lineas):
+            if l.startswith("##F ") and j + 1 < len(lineas):
+                try:
+                    leidos[l[4:]] = base64.b64decode(lineas[j + 1])
+                except ValueError:
+                    pass
+    return leidos
+
+
+def leer_de_contenedor(rem: Remoto, nombre: str, ruta: str) -> bytes | None:
+    """Copia (solo lectura) un archivo de adentro de un contenedor con `docker cp ... -`."""
+    rc, out, _ = rem.correr(f"docker cp {shlex.quote(nombre + ':' + ruta)} - 2>/dev/null "
+                            f"| head -c {TAM_EVIDENCIA + 4096} | base64 -w0", timeout=60)
+    try:
+        crudo = base64.b64decode(out.strip())
+        with tarfile.open(fileobj=io.BytesIO(crudo)) as t:
+            for m in t.getmembers():
+                if m.isfile():
+                    f = t.extractfile(m)
+                    return f.read() if f else None
+    except (ValueError, tarfile.TarError, EOFError):
+        pass
+    return None
+
+
+def es_texto(datos: bytes) -> bool:
+    return b"\0" not in datos[:8192]
+
+
+def firma_ejecutable(cabeza: bytes) -> str | None:
+    for magia, que in FIRMAS_EJECUTABLES:
+        if cabeza.startswith(magia):
+            return que
+    return None
+
+
+def tomar_foto(rem: Remoto, rutas: list[str], datos: list[str] | None = None) -> dict:
+    rc, out, err = rem.correr(foto_cmd(rutas, datos), timeout=120)
     if "__FIM_OK__" not in out:
         raise RuntimeError(f"no se pudo leer el vulnbox: {err.strip()[:200] or f'código {rc}'}")
-    foto: dict = {"svc": {}, "sis": {}, "docker": {}}
+    foto: dict = {"svc": {}, "sis": {}, "dat": {}, "docker": {}}
     seccion, zona = None, None
     for linea in out.splitlines():
         if linea.startswith("##META "):
@@ -194,6 +277,11 @@ class FimWatch:
         self.ruta_normales = Path(args.normales)
         self.base: dict = {}
         self.rutas: list[str] = []
+        self.datos: list[str] = []
+        self.dir_copias = Path(args.copias)
+        self.dir_evid = Path(args.evidencia)
+        self.dat_cambio = False
+        self.dat_guardado = 0.0
         self.normales: list[str] = []
         self.ya_avisado: set[str] = set()   # clave|estado ya avisados
         self.activos: dict[str, str] = {}   # clave -> descripción del cambio vigente
@@ -230,18 +318,104 @@ class FimWatch:
     def es_normal(self, clave: str) -> bool:
         return any(fnmatch.fnmatchcase(clave, p) for p in self.normales)
 
+    # ---------- copias y evidencia ----------
+    def copia(self, h: str | None) -> bytes | None:
+        if not h:
+            return None
+        f = self.dir_copias / h
+        return f.read_bytes() if f.exists() else None
+
+    def guardar_copias(self, foto: dict):
+        """Copia a la laptop los archivos chicos de la foto (para el diff y para restaurar)."""
+        self.dir_copias.mkdir(parents=True, exist_ok=True)
+        faltan, total = [], 0
+        for zona in ("svc", "sis"):
+            for ruta, a in foto[zona].items():
+                if a["tipo"] != "f" or not a["hash"] or int(a["tam"]) > TAM_COPIA:
+                    continue
+                if (self.dir_copias / a["hash"]).exists():
+                    continue
+                total += int(a["tam"])
+                if total > MAX_COPIAS_TOTAL:
+                    print(f"[!] Las copias superan {MAX_COPIAS_TOTAL // 2**20} MB: se guardan solo las primeras.")
+                    break
+                faltan.append((ruta, a["hash"]))
+        if not faltan:
+            return
+        leidos = leer_archivos(self.rem, [r for r, _ in faltan], TAM_COPIA)
+        n = 0
+        for ruta, h in faltan:
+            datos = leidos.get(ruta)
+            if datos is not None and hashlib.sha256(datos).hexdigest() == h:
+                (self.dir_copias / h).write_bytes(datos)
+                n += 1
+        print(f"[*] Copia de {n} archivo(s) chicos guardada en {self.dir_copias} (para ver diffs y restaurar).")
+
+    def evidencia(self, que: str, ruta: str, despues: bytes | None, hash_antes: str | None,
+                  no_traido: bool = False) -> list[str]:
+        """Guarda antes/después/diff en fim_evidencia/ y devuelve líneas para mostrar."""
+        antes = self.copia(hash_antes)
+        nombre = re.sub(r"[^A-Za-z0-9._-]+", "_", "_".join(ruta.strip("/").split("/")[-3:]))[:60] or "raiz"
+        carpeta = self.dir_evid / f"{time.strftime('%Y%m%d_%H%M%S')}_{nombre}"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        (carpeta / "info.txt").write_text(f"{que}\nruta: {ruta}\nhora: {time.strftime('%Y-%m-%d %H:%M:%S')}\n",
+                                          encoding="utf-8")
+        lineas: list[str] = []
+        if antes is not None:
+            (carpeta / "antes").write_bytes(antes)
+        if despues is not None:
+            (carpeta / "despues").write_bytes(despues)
+        if antes is not None and despues is not None and es_texto(antes) and es_texto(despues):
+            diff = list(difflib.unified_diff(
+                antes.decode("utf-8", "replace").splitlines(),
+                despues.decode("utf-8", "replace").splitlines(),
+                f"antes {ruta}", f"después {ruta}", lineterm=""))
+            (carpeta / "cambio.diff").write_text("\n".join(diff) + "\n", encoding="utf-8")
+            cambios = [l for l in diff[2:] if l[:1] in "+-"]
+            lineas.append(f"qué cambió ({len(cambios)} línea(s)):")
+            lineas += [f"  {l[:150]}" for l in cambios[:12]]
+            if len(cambios) > 12:
+                lineas.append(f"  ... ({len(cambios) - 12} más en cambio.diff)")
+        elif despues is not None and es_texto(despues):
+            texto = despues.decode("utf-8", "replace").splitlines()
+            lineas.append(f"contenido ({len(texto)} línea(s)):")
+            lineas += [f"  | {l[:150]}" for l in texto[:8]]
+            if len(texto) > 8:
+                lineas.append(f"  | ... ({len(texto) - 8} más en {carpeta}/despues)")
+        elif despues is not None:
+            lineas.append(f"binario de {len(despues)} bytes (sha256 {hashlib.sha256(despues).hexdigest()[:16]}...)")
+        elif no_traido:
+            lineas.append("(muy grande o sin permiso: no se trajo copia del archivo actual)")
+        if antes is not None and despues is None:
+            lineas.append(f"copia de cómo era: {carpeta}/antes")
+        lineas.append(f"evidencia: {carpeta}/")
+        return lineas
+
+    def traer(self, ruta: str) -> bytes | None:
+        try:
+            return leer_archivos(self.rem, [ruta], TAM_EVIDENCIA).get(ruta)
+        except (OSError, Exception):  # noqa: BLE001 — la alerta sale igual sin evidencia
+            return None
+
     # ---------- baseline ----------
     def cargar_o_crear_baseline(self):
         guardada = None
         if self.ruta_base.exists():
             guardada = json.loads(self.ruta_base.read_text(encoding="utf-8"))
         rutas_pedidas = self.args.rutas
+        if guardada:
+            guardada.setdefault("datos", [])
+            guardada.setdefault("dat", {})
+        datos_pedidos = self.args.datos
         if guardada and not self.args.nueva_baseline and \
-                (rutas_pedidas is None or sorted(rutas_pedidas) == sorted(guardada["rutas"])):
-            self.base, self.rutas = guardada, guardada["rutas"]
+                (rutas_pedidas is None or sorted(rutas_pedidas) == sorted(guardada["rutas"])) and \
+                (datos_pedidos is None or sorted(datos_pedidos) == sorted(guardada["datos"])):
+            self.base, self.rutas, self.datos = guardada, guardada["rutas"], guardada["datos"]
+            self.guardar_copias(self.base)
             print(f"[*] Usando la foto inicial guardada ({self.ruta_base}, {guardada['fecha']}): "
                   f"{len(self.base['svc'])} archivos de servicios, {len(self.base['sis'])} de sistema, "
-                  f"{len(self.base['docker'])} contenedores. Para rehacerla: --nueva-baseline")
+                  f"{len(self.base['dat'])} de datos, {len(self.base['docker'])} contenedores. "
+                  "Para rehacerla: --nueva-baseline")
             return
         if rutas_pedidas is None:
             if guardada:
@@ -251,13 +425,20 @@ class FimWatch:
                 rutas_pedidas = []
         elif guardada and sorted(rutas_pedidas) != sorted(guardada["rutas"]):
             print("[*] Las --rutas cambiaron respecto a la foto guardada: se toma una foto nueva.")
-        self.rutas = rutas_pedidas
-        foto = tomar_foto(self.rem, self.rutas)
+        if datos_pedidos is None:
+            datos_pedidos = guardada["datos"] if guardada else []
+        self.rutas, self.datos = rutas_pedidas, datos_pedidos
+        foto = tomar_foto(self.rem, self.rutas, self.datos)
         self.base = {"fecha": time.strftime("%Y-%m-%d %H:%M:%S"), "destino": self.rem.destino,
-                     "rutas": self.rutas, **foto}
+                     "rutas": self.rutas, "datos": self.datos, **foto}
         self.guardar_baseline()
         print(f"[*] Foto inicial NUEVA guardada en {self.ruta_base}: {len(foto['svc'])} archivos "
-              f"de servicios, {len(foto['sis'])} de sistema, {len(foto['docker'])} contenedores.")
+              f"de servicios, {len(foto['sis'])} de sistema, {len(foto['dat'])} de datos, "
+              f"{len(foto['docker'])} contenedores.")
+        if not self.datos:
+            print("[!] Sin --datos: si un servicio guarda archivos (notas, uploads, base de datos) "
+                  "dentro de --rutas, cada ronda del checker va a saltar como alerta.")
+        self.guardar_copias(foto)
         if self.rutas and not foto["svc"]:
             print(f"[!] No se encontró NINGÚN archivo en {self.rutas}: ¿rutas correctas en el vulnbox?")
         sin_hash = sum(1 for z in ("svc", "sis") for a in foto[z].values()
@@ -296,19 +477,23 @@ class FimWatch:
             extra_sis = [f"pista: {pista(ruta)}"] if es_sis else []
             if a and not b:
                 if self.marcar(clave, "borrado"):
+                    ev = self.evidencia(f"BORRADO ({lugar})", ruta, None, a["hash"])
                     self.alertar("ROJO", f"BORRADO ({lugar}): {ruta}",
-                                 extra_sis + [self._normal(clave)], clave=f"{clave}|borrado")
+                                 extra_sis + ev + [self._normal(clave)], clave=f"{clave}|borrado")
                 continue
             if b and not a:
                 estado = f"nuevo {b['hash']} {b['modo']}"
                 if self.marcar(clave, estado):
                     peligro = permisos_peligrosos(None, b["modo"]) if b["tipo"] == "f" else None
                     detalle = f" — {peligro}" if peligro else ""
+                    ev = []
                     if b["tipo"] == "l":
                         detalle = f" — enlace a {b['enlace']}"
+                    else:
+                        ev = self.evidencia(f"NUEVO ({lugar})", ruta, self.traer(ruta), None, True)
                     self.alertar("ROJO", f"NUEVO ({lugar}): {ruta}{detalle}",
                                  extra_sis + [f"permisos {b['modo']}, dueño uid {b['uid']}, "
-                                              f"{b['tam']} bytes",
+                                              f"{b['tam']} bytes"] + ev + [
                                               self._ver(f"{'ls -l' if b['tipo'] == 'l' else 'cat'} "
                                                         f"{shlex.quote(ruta)}"),
                                               self._normal(clave)],
@@ -324,9 +509,11 @@ class FimWatch:
                     extra = [f"tamaño {a['tam']} → {b['tam']} bytes"]
                     if a["enlace"] != b["enlace"]:
                         extra = [f"enlace: {a['enlace'] or '(no era enlace)'} → {b['enlace'] or '(ya no es enlace)'}"]
+                    elif b["tipo"] == "f":
+                        extra += self.evidencia(f"MODIFICADO ({lugar})", ruta, self.traer(ruta),
+                                                a["hash"], True)
                     self.alertar("ROJO", f"MODIFICADO ({lugar}): {ruta}",
-                                 extra_sis + extra + [self._ver(f"cat {shlex.quote(ruta)}"),
-                                                      self._normal(clave)],
+                                 extra_sis + extra + [self._normal(clave)],
                                  clave=f"{clave}|{estado}")
             if (a["modo"], a["uid"], a["gid"]) != (b["modo"], b["uid"], b["gid"]):
                 estado = f"perm {b['modo']} {b['uid']} {b['gid']}"
@@ -343,6 +530,65 @@ class FimWatch:
                                  extra_sis + ["; ".join(cambio), self._normal(clave)],
                                  clave=f"{clave}#perm|{estado}")
                 vistos.add(clave + "#perm")
+
+    def revisar_datos(self, actual: dict):
+        """Carpetas de datos: solo importa si aparece algo EJECUTABLE o con permisos peligrosos."""
+        conocidos = self.base["dat"]
+        for ruta in [r for r in conocidos if r not in actual]:
+            del conocidos[ruta]          # borrados: normal en datos (el checker limpia)
+            self.dat_cambio = True
+        nuevos, olfatear = [], []
+        for ruta, b in actual.items():
+            a = conocidos.get(ruta)
+            if a is None:
+                nuevos.append(ruta)
+                continue
+            if a["modo"] != b["modo"]:
+                peligro = permisos_peligrosos(a["modo"], b["modo"])
+                if peligro and not self.es_normal(f"datos {ruta}"):
+                    self.alertar("ROJO", f"PERMISOS en carpeta de DATOS: {ruta} — {peligro}",
+                                 [f"permisos {a['modo']} → {b['modo']}",
+                                  self._normal(f"datos {ruta}")],
+                                 clave=f"datos {ruta}|perm {b['modo']}")
+            if a != b:
+                conocidos[ruta] = b
+                self.dat_cambio = True
+        motivos: dict[str, str] = {}
+        for ruta in nuevos:
+            b = actual[ruta]
+            if b["tipo"] == "l":
+                motivos[ruta] = f"enlace simbólico a {b['enlace']} (¿para leer la flag u otro archivo?)"
+            elif ruta.lower().endswith(EXT_EJECUTABLES):
+                motivos[ruta] = "extensión de script/binario"
+            elif permisos_peligrosos(None, b["modo"]):
+                motivos[ruta] = f"permisos {b['modo']}: {permisos_peligrosos(None, b['modo'])}"
+            elif len(olfatear) < MAX_OLFATEO:
+                olfatear.append(ruta)
+            else:
+                continue  # demasiados esta vuelta: se revisa en la próxima
+            conocidos[ruta] = b
+            self.dat_cambio = True
+        if olfatear:
+            cabezas = leer_archivos(self.rem, olfatear, 0, primeros=16)
+            for ruta in olfatear:
+                que = firma_ejecutable(cabezas.get(ruta, b""))
+                if que:
+                    motivos[ruta] = f"el contenido es {que}"
+        for ruta in motivos:
+            # lo sospechoso NO pasa a "conocido": si se reinicia fim, se vuelve a avisar
+            # (las alertas no se repiten mientras fim siga corriendo)
+            conocidos.pop(ruta, None)
+        for ruta, motivo in sorted(motivos.items()):
+            clave = f"datos {ruta}"
+            if self.es_normal(clave):
+                continue
+            ev = [] if actual[ruta]["tipo"] == "l" else \
+                self.evidencia("EJECUTABLE en carpeta de DATOS", ruta, self.traer(ruta), None, True)
+            self.alertar("ROJO", f"Apareció algo EJECUTABLE en carpeta de DATOS: {ruta} — {motivo}",
+                         ev + [self._normal(clave)], clave=f"{clave}|{actual[ruta]['tam']}")
+        if self.dat_cambio and time.time() - self.dat_guardado > 60:
+            self.guardar_baseline()
+            self.dat_cambio, self.dat_guardado = False, time.time()
 
     def revisar_docker(self, actual: dict, vistos: set[str]):
         for nombre, lineas in actual.items():
@@ -368,10 +614,14 @@ class FimWatch:
                 rojo = tipo == "A" and sospechoso_en_contenedor(ruta)
                 ver = (self._ver(f"docker cp {nombre}:{ruta} - | tar -xO")
                        if tipo != "D" else self._ver(f"docker diff {nombre}"))
+                ev = []
+                if rojo:
+                    ev = self.evidencia(f"NUEVO dentro del contenedor {nombre}", f"{nombre}{ruta}",
+                                        leer_de_contenedor(self.rem, nombre, ruta), None, True)
                 self.alertar("ROJO" if rojo else "AMARILLO",
                              f"{que} dentro del contenedor {nombre}: {ruta}"
                              f"{' — script/binario o carpeta temporal: ¿webshell o herramienta?' if rojo else ''}",
-                             [ver, self._normal(clave)], clave=f"{clave}|{tipo}")
+                             ev + [ver, self._normal(clave)], clave=f"{clave}|{tipo}")
         for nombre in self.base["docker"]:
             if nombre not in actual:
                 vistos.add(f"cont-fuera {nombre}")
@@ -386,6 +636,7 @@ class FimWatch:
         vistos: set[str] = set()
         self.revisar_archivos("svc", foto["svc"], vistos)
         self.revisar_archivos("sis", foto["sis"], vistos)
+        self.revisar_datos(foto["dat"])
         self.revisar_docker(foto["docker"], vistos)
         for clave in list(self.activos):
             if clave not in vistos:
@@ -408,7 +659,7 @@ class FimWatch:
         ultimo, fallando = 0.0, False
         while True:
             try:
-                foto = tomar_foto(self.rem, self.rutas)
+                foto = tomar_foto(self.rem, self.rutas, self.datos)
                 if fallando:
                     self.alertar("VERDE", "fim vuelve a leer el vulnbox", clave=f"ok:{time.time()}")
                     fallando = False
@@ -416,8 +667,8 @@ class FimWatch:
                 if time.time() - ultimo > 60:
                     pend = f", {len(self.activos)} cambio(s) ya avisado(s)" if self.activos else ""
                     print(f"{time.strftime('%H:%M:%S')} · sin novedad nueva ({len(foto['svc'])} archivos "
-                          f"de servicios, {len(foto['sis'])} de sistema, {len(foto['docker'])} "
-                          f"contenedores{pend})")
+                          f"de servicios, {len(foto['sis'])} de sistema, {len(foto['dat'])} de datos, "
+                          f"{len(foto['docker'])} contenedores{pend})")
                     ultimo = time.time()
             except (RuntimeError, OSError) as e:
                 if not fallando:
@@ -434,11 +685,16 @@ def main():
     fuente.add_argument("--local", action="store_true", help="vigilar esta máquina")
     p.add_argument("--rutas", nargs="+", help="carpetas de los servicios EN el vulnbox "
                                               "(se guardan en la foto; no hace falta repetirlas)")
+    p.add_argument("--datos", nargs="+", help="carpetas de DATOS de los servicios (notas, uploads, "
+                                              "base de datos): solo se avisa si aparece algo ejecutable")
     p.add_argument("--intervalo", type=float, default=20.0)
     p.add_argument("--baseline", default=str(AQUI / "fim_baseline.json"))
     p.add_argument("--nueva-baseline", action="store_true",
                    help="rehacer la foto (p.ej. después de aplicar un parche nuestro)")
     p.add_argument("--normales", default=str(AQUI / "fim_normales.txt"))
+    p.add_argument("--copias", default=str(AQUI / "fim_copias"),
+                   help="copias de los archivos de la foto (para diffs y restaurar)")
+    p.add_argument("--evidencia", default=str(AQUI / "fim_evidencia"))
     p.add_argument("--alert-secret")
     args = p.parse_args()
     sys.stdout.reconfigure(line_buffering=True)

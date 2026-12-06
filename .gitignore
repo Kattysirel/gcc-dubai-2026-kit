@@ -27,3 +27,5 @@ monitoring/net_baseline.json
 monitoring/net_normales.txt
 monitoring/fim_baseline.json
 monitoring/fim_normales.txt
+monitoring/fim_copias/
+monitoring/fim_evidencia/

@@ -149,9 +149,14 @@ nuevo por conexión — reemplazar el archivo alcanza, el listener nunca se cae.
   tiene que poder copiar y pegar directo, cero reescritura a mano.
 - El FIM (`monitoring/fim.py`) vigila carpetas de código/binarios (`--rutas`), los lugares
   de persistencia del sistema (llaves SSH, cron, systemd, sudoers, ld.so.preload...) y lo
-  que cambia ADENTRO de cada contenedor (`docker diff`). Nunca carpetas de logs o datos que
-  cambian solos por uso normal: eso se marca una vez en `fim_normales.txt` (con comodines,
-  p.ej. `docker web /var/lib/mysql/*`) — si no, la alerta se ahoga en falsos positivos.
+  que cambia ADENTRO de cada contenedor (`docker diff`). Las carpetas de datos que el
+  checker escribe cada ronda (notas, uploads, base de datos) van aparte con `--datos`: ahí
+  solo avisa si aparece algo ejecutable (`.php`, `#!`, ELF, permisos de ejecución, enlace a
+  la flag). Otro ruido se marca una vez en `fim_normales.txt` (con comodines, p.ej.
+  `docker web /var/lib/mysql/*`) — si no, la alerta se ahoga en falsos positivos.
+- Cada alerta del FIM trae QUÉ cambió (las líneas del diff o el contenido del archivo
+  nuevo) y deja en `monitoring/fim_evidencia/` el antes, el después y el diff. Esa copia
+  del "antes" sirve para restaurar a mano y para que Ataque vea cómo entraron.
 - Cuando Monitoreo certifica un parche limpio (paso 4 = SÍ), rehace la foto del FIM con
   `python monitoring/fim.py --ssh usuario@vulnbox --nueva-baseline`, así el parche deja de
   salir como alerta y cualquier cambio posterior sí salta.

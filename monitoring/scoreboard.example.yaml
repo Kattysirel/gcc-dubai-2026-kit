@@ -1,0 +1,20 @@
+# Copiar a scoreboard.yaml y llenar en el briefing / a las 11:00 del día de juego.
+
+# Plataforma del jurado: "forcad" (la más probable) o "script" (adaptador propio).
+tipo: forcad
+
+# Dirección del scoreboard que dé el jurado (la misma que se abre en el navegador).
+url: "http://10.10.10.10"
+
+# Cómo encontrar NUESTRO equipo: su nombre tal cual sale en la tabla, nuestra IP, o el id.
+equipo: "Nuestro Equipo"
+
+# Cada cuánto leer. Las rondas duran ~1 min: 10 s da varias lecturas por ronda sin
+# cargar al jurado (no queremos parecer tráfico excesivo).
+intervalo_segundos: 10
+
+# --- Si la plataforma NO es ForcAD -------------------------------------------------------
+# tipo: script
+# script: scoreboards/ejemplo_adaptador.py   # copiar y adaptar
+# url: "http://10.10.10.10"
+# equipo: "Nuestro Equipo"

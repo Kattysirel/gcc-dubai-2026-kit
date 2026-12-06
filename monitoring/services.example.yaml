@@ -1,24 +1,43 @@
 # Copiar a services.yaml y ajustar con los 5 servicios reales del vulnbox.
-check_interval_seconds: 20
+# Usar la IP del vulnbox en la RED DE JUEGO (lo mismo que ve el checker), no 127.0.0.1.
+#
+# Las rondas duran ~1 minuto: revisar cada 10 s da varias lecturas por ronda.
+check_interval_seconds: 10
+timeout_seconds: 5      # más que esto sin respuesta = DOWN
+slow_ms: 2000           # respuesta OK pero más lenta que esto = aviso LENTO
+sla_window: 30          # cuántos chequeos cuentan para el "SLA reciente"
+
 services:
+  # HTTP: que responda y que la página tenga lo esperado (si no: MUMBLE).
   - name: servicio_1
     type: http
-    url: "http://127.0.0.1:8080/health"
+    url: "http://10.60.1.2:8080/"
     expect_status: 200
-    expect_contains: "ok"
+    expect_contains: "Login"          # un texto que SIEMPRE aparece cuando funciona bien
+    # expect_regex: "version \\d+"    # alternativa con expresión regular
+
+  # TCP con protocolo: mandar algo y exigir la respuesta correcta (si no: MUMBLE).
   - name: servicio_2
     type: tcp
-    host: "127.0.0.1"
+    host: "10.60.1.2"
     port: 2121
+    send: "HELP\n"                    # comillas dobles para que \n sea salto de línea
+    expect: "(?i)commands"            # texto o regex que debe venir en la respuesta
+
+  # TCP simple: solo que acepte la conexión (lo mínimo; mejor usar send/expect).
   - name: servicio_3
     type: tcp
-    host: "127.0.0.1"
+    host: "10.60.1.2"
     port: 2122
+
+  # Mini-checker propio: guarda y relee datos como el jurado. Único modo de ver CORRUPT.
   - name: servicio_4
-    type: tcp
-    host: "127.0.0.1"
+    type: script
+    script: checkers/ejemplo_checker.py   # copiar y adaptar por servicio
+    host: "10.60.1.2"
     port: 2123
+
   - name: servicio_5
     type: tcp
-    host: "127.0.0.1"
+    host: "10.60.1.2"
     port: 2124

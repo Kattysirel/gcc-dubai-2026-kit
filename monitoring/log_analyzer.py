@@ -23,6 +23,11 @@ Uso:
     # tailándolo directo del vulnbox por SSH:
     python log_analyzer.py /var/log/auth.log --remote user@vulnbox --alert-secret secret.txt
 
+    # servicios en Docker: sus logs NO están en archivos sino en `docker logs`
+    python log_analyzer.py --docker web db --remote user@vulnbox --alert-secret secret.txt
+    python log_analyzer.py --docker todos --remote user@vulnbox     # todos los que corren
+    # (se pueden mezclar: archivos y --docker en el mismo comando)
+
 Nota: esto analiza logs LOCALES del propio vulnbox (vía tail -f directo si corren esto en
 el vulnbox, o vía `ssh user@host tail -f archivo` canalizado a este script por stdin si lo
 corren desde su laptop — ver --remote más abajo).
@@ -37,6 +42,7 @@ import sys
 import time
 from collections import defaultdict, deque
 from pathlib import Path
+from urllib.parse import unquote_plus
 
 # formato de flag del juego (ForcAD). Antes era "cualquier texto largo" y saltaba con huellas
 # SSH, tokens JWT, hashes... Se cambia con --regex si el día del juego el formato es otro.
@@ -99,11 +105,58 @@ def follow_remote(remote: str, remote_path: str):
         time.sleep(5)
 
 
+def _abrir(remote: str | None, cmd: str):
+    """Corre `cmd` en el vulnbox (o acá si remote es None) y devuelve el proceso."""
+    argv = (["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+             "-o", "ServerAliveInterval=10", remote, cmd] if remote else ["sh", "-c", cmd])
+    return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, text=True, errors="replace", bufsize=1)
+
+
+SUDO_SI_HAY = "S=; sudo -n true 2>/dev/null && S='sudo -n'; "
+
+
+def follow_docker(remote: str | None, nombre: str):
+    """Sigue `docker logs -f` de un contenedor (solo lectura; stdout y stderr juntos).
+
+    Si se corta (el contenedor se cayó/recreó, o el SSH) avisa con __DOCKER_CORTE__ y
+    reintenta cada 5s. Al reconectar pide las líneas desde la última que vimos, usando la
+    marca de tiempo que pone Docker (no el reloj de esta laptop): no se repite ni se pierde nada."""
+    ultima = ""   # marca de tiempo de Docker de la última línea leída
+    while True:
+        desde = f"--since {shlex.quote(ultima)}" if ultima else "--tail 0"
+        cmd = SUDO_SI_HAY + f"$S docker logs -f --timestamps {desde} {shlex.quote(nombre)} 2>&1"
+        proc = _abrir(remote, cmd)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            marca, _, texto = line.rstrip("\n").partition(" ")
+            if not (len(marca) > 20 and marca[4] == "-" and "T" in marca):
+                yield line.rstrip("\n")  # (sin marca: p.ej. un error de docker)
+                continue
+            if ultima and marca <= ultima:
+                continue  # ya la vimos (--since incluye la última)
+            ultima = marca
+            yield texto
+        proc.wait()
+        yield "__DOCKER_CORTE__"
+        time.sleep(5)
+
+
+def contenedores_corriendo(remote: str | None) -> list[str]:
+    proc = _abrir(remote, SUDO_SI_HAY + "$S docker ps --format '{{.Names}}'")
+    out, _ = proc.communicate(timeout=30)
+    return [l.strip() for l in out.splitlines() if l.strip()]
+
+
 def analyze_line(line: str, source: str, bursts: dict[str, deque]) -> list[str]:
     alerts = []
+    # en los logs de acceso la URL viene codificada (%27%20UNION...): mirar también decodificada
+    # (dos veces, por si viene doblemente codificada)
+    decodificada = unquote_plus(unquote_plus(line))
+    texto = line if decodificada == line else f"{line}\n{decodificada}"
 
     for name, pattern in ATTACK_PATTERNS.items():
-        if pattern.search(line):
+        if pattern.search(texto):
             alerts.append(f"[{source}] posible {name}: {line[:120]}")
 
     # (las flags en los logs son normales: el checker las guarda cada ronda. Se muestran
@@ -123,11 +176,15 @@ def analyze_line(line: str, source: str, bursts: dict[str, deque]) -> list[str]:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("logs", nargs="+", help="archivos de log locales a seguir")
+    parser.add_argument("logs", nargs="*", help="archivos de log a seguir")
+    parser.add_argument("--docker", nargs="+", metavar="CONTENEDOR",
+                        help="seguir `docker logs` de estos contenedores ('todos' = los que corren)")
     parser.add_argument("--remote", help="user@host si los logs están en el vulnbox remoto")
     parser.add_argument("--alert-secret", help="secret.txt para retransmitir alertas al equipo")
     parser.add_argument("--regex", help=f"regex de flag (por defecto {FLAG_RE.pattern})")
     args = parser.parse_args()
+    if not args.logs and not args.docker:
+        parser.error("indicar al menos un archivo de log o --docker CONTENEDOR")
     sys.stdout.reconfigure(line_buffering=True)
     flag_re = re.compile(args.regex) if args.regex else FLAG_RE
 
@@ -143,6 +200,15 @@ def main():
     def handle(source: str, gen):
         caido = False
         for line in gen:
+            if line == "__DOCKER_CORTE__":
+                if not caido:
+                    msg = (f"[{source}] dejó de leer los logs del contenedor (¿se cayó o lo recrearon? "
+                           "¿se cortó el SSH?): reintentando")
+                    print(f"{time.strftime('%H:%M:%S')} ⚠️  {msg}")
+                    if bus:
+                        bus.send(msg[:200])
+                caido = True
+                continue
             if line == "__SSH_CAIDO__":
                 if not caido:
                     msg = f"[{source}] se cortó el SSH al vulnbox: no se están leyendo los logs (reintentando)"
@@ -152,7 +218,7 @@ def main():
                 caido = True
                 continue
             if caido:
-                print(f"{time.strftime('%H:%M:%S')} ✅ [{source}] volvió el SSH, leyendo logs otra vez")
+                print(f"{time.strftime('%H:%M:%S')} ✅ [{source}] leyendo logs otra vez")
                 caido = False
             if flag_re.search(line):
                 print(f"{time.strftime('%H:%M:%S')} ·  [{source}] info: flag en el log: {line[:120]}")
@@ -161,25 +227,30 @@ def main():
                 if bus:
                     bus.send(alert[:200])
 
-    if len(args.logs) == 1:
-        source = args.logs[0]
-        gen = follow_remote(args.remote, source) if args.remote else follow(Path(source))
-        handle(source, gen)
-    else:
-        # varios logs: hilos simples, uno por archivo
-        import threading
+    fuentes = []
+    for log_path in args.logs:
+        gen = follow_remote(args.remote, log_path) if args.remote else follow(Path(log_path))
+        fuentes.append((log_path, gen))
+    if args.docker:
+        nombres = args.docker
+        if nombres == ["todos"]:
+            nombres = contenedores_corriendo(args.remote)
+            if not nombres:
+                sys.exit("[!] No hay contenedores corriendo (o no se pudo usar Docker en el vulnbox)")
+        for n in nombres:
+            fuentes.append((f"docker:{n}", follow_docker(args.remote, n)))
+    print(f"[*] Leyendo {len(fuentes)} fuente(s): {', '.join(f for f, _ in fuentes)}")
 
-        threads = []
-        for log_path in args.logs:
-            gen = follow_remote(args.remote, log_path) if args.remote else follow(Path(log_path))
-            t = threading.Thread(target=handle, args=(log_path, gen), daemon=True)
-            t.start()
-            threads.append(t)
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            sys.exit(0)
+    # una fuente por hilo
+    import threading
+
+    for source, gen in fuentes:
+        threading.Thread(target=handle, args=(source, gen), daemon=True).start()
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        sys.exit(0)
 
 
 if __name__ == "__main__":

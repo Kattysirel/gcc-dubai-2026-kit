@@ -182,6 +182,8 @@ def main():
     parser.add_argument("--remote", help="user@host si los logs están en el vulnbox remoto")
     parser.add_argument("--alert-secret", help="secret.txt para retransmitir alertas al equipo")
     parser.add_argument("--regex", help=f"regex de flag (por defecto {FLAG_RE.pattern})")
+    parser.add_argument("--trampas", default=str(Path(__file__).resolve().parent / "trampas.json"),
+                        help="valores de trampas.py a reconocer en los logs")
     args = parser.parse_args()
     if not args.logs and not args.docker:
         parser.error("indicar al menos un archivo de log o --docker CONTENEDOR")
@@ -196,6 +198,19 @@ def main():
             bus = AlertBus(f.read().strip())
 
     bursts: dict[str, deque] = defaultdict(deque)
+
+    cache_trampas = {"t": 0.0, "v": {}}
+
+    def trampas_al_dia() -> dict[str, str]:
+        """Valores de trampas.json (se relee cada 30 s por si plantan canarios nuevos)."""
+        if time.time() - cache_trampas["t"] > 30:
+            cache_trampas["t"] = time.time()
+            try:
+                from trampas import valores_a_buscar
+                cache_trampas["v"] = valores_a_buscar(Path(args.trampas))
+            except (OSError, ValueError, ImportError):
+                pass
+        return cache_trampas["v"]
 
     def handle(source: str, gen):
         caido = False
@@ -220,6 +235,13 @@ def main():
             if caido:
                 print(f"{time.strftime('%H:%M:%S')} ✅ [{source}] leyendo logs otra vez")
                 caido = False
+            for valor, desc in trampas_al_dia().items():
+                if valor in line:
+                    msg = (f"[{source}] apareció un valor TRAMPA en el log ({desc}) — alguien usó algo "
+                           f"robado de un señuelo: {line[:160]}")
+                    print(f"{time.strftime('%H:%M:%S')} 🚨 {msg}")
+                    if bus:
+                        bus.send(msg[:300])
             if flag_re.search(line):
                 print(f"{time.strftime('%H:%M:%S')} ·  [{source}] info: flag en el log: {line[:120]}")
             for alert in analyze_line(line, source, bursts):

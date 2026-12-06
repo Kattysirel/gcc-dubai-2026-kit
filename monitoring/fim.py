@@ -115,21 +115,23 @@ MAX_COPIAS_TOTAL = 100 * 1024 * 1024
 MAX_OLFATEO = 200               # archivos nuevos de datos a revisar por vuelta
 
 
-def foto_cmd(rutas: list[str], datos: list[str] | None = None) -> str:
+def foto_cmd(rutas: list[str], datos: list[str] | None = None, excluir: list[str] | None = None) -> str:
     datos = datos or []
+    excluir = excluir or []  # señuelos de trampas.py: leerlos (sha256sum) los "dispararía"
     svc = " ".join(shlex.quote(r) for r in rutas)
     sis = " ".join(SISTEMA)  # sin comillas a propósito: /home/* lo expande el shell
     dat = " ".join(shlex.quote(r) for r in datos)
     # las carpetas de datos se saltan al recorrer las de servicios (si están adentro)
-    poda = ""
-    if datos:
-        poda = r"\( " + " -o ".join(f"-path {shlex.quote(d.rstrip('/'))}" for d in datos) + r" \) -prune -o "
+    def poda_de(lista: list[str]) -> str:
+        if not lista:
+            return ""
+        return r"\( " + " -o ".join(f"-path {shlex.quote(d.rstrip('/'))}" for d in lista) + r" \) -prune -o "
     meta = r"\( -type f -o -type l \) -printf '%m %U %G %s %y\t%p\t%l\n'"
     partes = ["echo __FIM_OK__"]
     for zona, lista, con_hash in (("svc", svc, True), ("sis", sis, True), ("dat", dat, False)):
         if not lista:
             continue
-        p = poda if zona == "svc" else ""
+        p = poda_de(datos + excluir) if zona == "svc" else poda_de(excluir)
         partes += [f"echo '##META {zona}'", f"find {lista} {p}{meta} 2>/dev/null"]
         if con_hash:
             partes += [f"echo '##HASH {zona}'",
@@ -189,8 +191,19 @@ def firma_ejecutable(cabeza: bytes) -> str | None:
     return None
 
 
-def tomar_foto(rem: Remoto, rutas: list[str], datos: list[str] | None = None) -> dict:
-    rc, out, err = rem.correr(foto_cmd(rutas, datos), timeout=120)
+def senuelos(ruta_trampas: str | None) -> list[str]:
+    if not ruta_trampas:
+        return []
+    try:
+        from trampas import rutas_senuelo
+        return rutas_senuelo(Path(ruta_trampas))
+    except (OSError, ValueError, ImportError):
+        return []
+
+
+def tomar_foto(rem: Remoto, rutas: list[str], datos: list[str] | None = None,
+               ruta_trampas: str | None = None) -> dict:
+    rc, out, err = rem.correr(foto_cmd(rutas, datos, senuelos(ruta_trampas)), timeout=120)
     if "__FIM_OK__" not in out:
         raise RuntimeError(f"no se pudo leer el vulnbox: {err.strip()[:200] or f'código {rc}'}")
     foto: dict = {"svc": {}, "sis": {}, "dat": {}, "docker": {}}
@@ -428,7 +441,7 @@ class FimWatch:
         if datos_pedidos is None:
             datos_pedidos = guardada["datos"] if guardada else []
         self.rutas, self.datos = rutas_pedidas, datos_pedidos
-        foto = tomar_foto(self.rem, self.rutas, self.datos)
+        foto = tomar_foto(self.rem, self.rutas, self.datos, self.args.trampas)
         self.base = {"fecha": time.strftime("%Y-%m-%d %H:%M:%S"), "destino": self.rem.destino,
                      "rutas": self.rutas, "datos": self.datos, **foto}
         self.guardar_baseline()
@@ -659,7 +672,7 @@ class FimWatch:
         ultimo, fallando = 0.0, False
         while True:
             try:
-                foto = tomar_foto(self.rem, self.rutas, self.datos)
+                foto = tomar_foto(self.rem, self.rutas, self.datos, self.args.trampas)
                 if fallando:
                     self.alertar("VERDE", "fim vuelve a leer el vulnbox", clave=f"ok:{time.time()}")
                     fallando = False
@@ -695,6 +708,8 @@ def main():
     p.add_argument("--copias", default=str(AQUI / "fim_copias"),
                    help="copias de los archivos de la foto (para diffs y restaurar)")
     p.add_argument("--evidencia", default=str(AQUI / "fim_evidencia"))
+    p.add_argument("--trampas", default=str(AQUI / "trampas.json"),
+                   help="señuelos de trampas.py: fim no los lee (si no, los dispararía)")
     p.add_argument("--alert-secret")
     args = p.parse_args()
     sys.stdout.reconfigure(line_buffering=True)

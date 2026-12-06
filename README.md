@@ -154,6 +154,9 @@ nuevo por conexión — reemplazar el archivo alcanza, el listener nunca se cae.
   solo avisa si aparece algo ejecutable (`.php`, `#!`, ELF, permisos de ejecución, enlace a
   la flag). Otro ruido se marca una vez en `fim_normales.txt` (con comodines, p.ej.
   `docker web /var/lib/mysql/*`) — si no, la alerta se ahoga en falsos positivos.
+- **Señuelos (`monitoring/trampas.py`): NADIE del equipo los abre** — ni `cat`, ni un backup
+  que copie esa carpeta (Defensa: excluir las rutas de `trampas.py lista` en sus respaldos).
+  Abrirlos dispara la alarma "hay un atacante adentro". La lista está en `trampas.py lista`.
 - Cada alerta del FIM trae QUÉ cambió (las líneas del diff o el contenido del archivo
   nuevo) y deja en `monitoring/fim_evidencia/` el antes, el después y el diff. Esa copia
   del "antes" sirve para restaurar a mano y para que Ataque vea cómo entraron.

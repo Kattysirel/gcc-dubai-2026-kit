@@ -44,6 +44,7 @@ import argparse
 import base64
 import binascii
 import gzip
+import json
 import re
 import shlex
 import signal
@@ -221,6 +222,7 @@ class Conexion:
     trozos_bytes: int = 0
     flags_out: list = field(default_factory=list)
     flags_in: set = field(default_factory=set)
+    canarios: set = field(default_factory=set)
     alertada: bool = False
     fines: int = 0
 
@@ -292,7 +294,11 @@ class FlagWatch:
         self.ultima_limpieza = 0.0
         self.stats = defaultdict(int)
         self.umbral_farmeo = args.umbral_farmeo
+        self.ruta_trampas = Path(args.trampas)
+        self.trampas: dict[bytes, str] = {}
+        self.trampas_leidas = float("-inf")
         self._leer_services(Path(args.services))
+        self._recargar_trampas(time.time())
 
     # ---------- configuración ----------
     def _leer_services(self, ruta: Path):
@@ -316,6 +322,41 @@ class FlagWatch:
         if self.ruta_huellas.exists():
             self.huellas_checker = {l.strip() for l in self.ruta_huellas.read_text(
                 encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")}
+
+    def _recargar_trampas(self, ahora: float):
+        """Valores únicos de monitoring/trampas.py (canarios y señuelos)."""
+        if ahora - self.trampas_leidas < 30:
+            return
+        self.trampas_leidas = ahora
+        try:
+            datos = json.loads(self.ruta_trampas.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        nuevas = {}
+        for t in datos.get("trampas", []):
+            desc = t.get("ruta") or t.get("donde") or "?"
+            for campo in ("valor", "usuario", "clave"):
+                if t.get(campo):
+                    nuevas[t[campo].encode()] = f"{campo} de la trampa «{desc}»"
+        self.trampas = nuevas
+
+    def _buscar_trampas(self, con: Conexion, d: Direccion, salida: bool, ts: float, desde: int):
+        self._recargar_trampas(time.time())
+        for valor, desc in self.trampas.items():
+            if valor in con.canarios or d.datos.find(valor, max(0, desde - len(valor))) < 0:
+                continue
+            con.canarios.add(valor)
+            con.alertada = True
+            svc = self.servicio(con.servidor[1])
+            if salida:
+                self.alertar("ROJO", f"{svc}: SALIÓ un valor TRAMPA ({desc}) hacia "
+                                     f"{con.cliente[0]} — alguien está vaciando/explotando este servicio. "
+                                     "Sin dudas: nadie legítimo lee la trampa",
+                             [f"valor: {valor.decode()}"], ts=ts)
+            else:
+                self.alertar("ROJO", f"{svc}: {con.cliente[0]} MANDÓ un valor TRAMPA ({desc}) — está usando "
+                                     "algo que robó de un señuelo (credencial o token)",
+                             [f"valor: {valor.decode()}"], ts=ts)
 
     def servicio(self, puerto: int) -> str:
         return self.nombres.get(puerto, f"puerto {puerto}")
@@ -379,6 +420,8 @@ class FlagWatch:
 
     def _buscar(self, con: Conexion, d: Direccion, salida: bool, ts: float):
         desde = max(0, d.revisado - SOLAPE)
+        if self.trampas:
+            self._buscar_trampas(con, d, salida, ts, desde)
         for m in self.re.finditer(d.datos, desde):
             flag = m.group().decode("latin-1")
             if salida:
@@ -450,7 +493,16 @@ class FlagWatch:
                     ya.add(flag)
                     con.flags_out.append(flag)
                     self._flag_salio(con, con.ultimo, origen=origen)
-        if con.flags_out and (con.alertada or len(con.flags_out) > 1):
+        # trampas dentro de respuestas comprimidas/codificadas
+        for origen, texto in self._decodificados(bytes(con.s2c.datos)):
+            for valor, desc in self.trampas.items():
+                if valor not in con.canarios and valor.decode() in texto:
+                    con.canarios.add(valor)
+                    con.alertada = True
+                    self.alertar("ROJO", f"{self.servicio(con.servidor[1])}: SALIÓ un valor TRAMPA ({desc}, "
+                                         f"{origen}) hacia {con.cliente[0]} — alguien está vaciando este servicio",
+                                 [f"valor: {valor.decode()}"], ts=con.ultimo)
+        if con.canarios or (con.flags_out and (con.alertada or len(con.flags_out) > 1)):
             self._guardar_evidencia(con)
 
     def _decodificados(self, datos: bytes):
@@ -488,7 +540,8 @@ class FlagWatch:
         lineas = [f"# {self.servicio(puerto)} — {con.cliente[0]}:{con.cliente[1]} -> "
                   f"{con.servidor[0]}:{puerto}",
                   f"# huella: {huella(puerto, bytes(con.c2s.datos))}",
-                  f"# flags que salieron: {', '.join(con.flags_out)}", ""]
+                  f"# flags que salieron: {', '.join(con.flags_out)}",
+                  f"# valores trampa: {', '.join(v.decode() for v in con.canarios) or '-'}", ""]
         for quien, datos in con.trozos:
             lineas.append(">>> CLIENTE (lo que mandó el atacante)" if quien == "C"
                           else "<<< NUESTRO SERVIDOR (lo que respondió)")
@@ -593,6 +646,8 @@ def main():
     p.add_argument("--puertos", type=int, nargs="*", help="puertos de nuestros servicios")
     p.add_argument("--services", default=str(KIT / "monitoring" / "services.yaml"))
     p.add_argument("--huellas", default=str(KIT / "traffic" / "huellas_checker.txt"))
+    p.add_argument("--trampas", default=str(KIT / "monitoring" / "trampas.json"),
+                   help="valores de monitoring/trampas.py a reconocer")
     p.add_argument("--evidencia", default=str(KIT / "traffic" / "flagout"))
     p.add_argument("--guardar", default=str(KIT / "traffic" / "captures"),
                    help="carpeta para guardar copia del tráfico en vivo ('' = no guardar)")

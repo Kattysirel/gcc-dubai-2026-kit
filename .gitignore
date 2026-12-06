@@ -31,3 +31,4 @@ monitoring/fim_copias/
 monitoring/fim_evidencia/
 monitoring/docker_baseline.json
 monitoring/docker_normales.txt
+monitoring/trampas.json

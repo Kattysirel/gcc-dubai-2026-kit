@@ -25,3 +25,5 @@ monitoring/procs_normales.txt
 monitoring/evidencia_procs/
 monitoring/net_baseline.json
 monitoring/net_normales.txt
+monitoring/fim_baseline.json
+monitoring/fim_normales.txt

@@ -147,7 +147,13 @@ nuevo por conexión — reemplazar el archivo alcanza, el listener nunca se cae.
 **Reglas de las alertas (para que sirvan de verdad, no sean ruido):**
 - Toda alerta de un archivo/bug trae la **ruta completa y literal**, nunca descrita — se
   tiene que poder copiar y pegar directo, cero reescritura a mano.
-- El FIM solo vigila carpetas de código/binarios, nunca carpetas de logs o datos que
-  cambian solos por uso normal — si no, la alerta se ahoga en falsos positivos.
+- El FIM (`monitoring/fim.py`) vigila carpetas de código/binarios (`--rutas`), los lugares
+  de persistencia del sistema (llaves SSH, cron, systemd, sudoers, ld.so.preload...) y lo
+  que cambia ADENTRO de cada contenedor (`docker diff`). Nunca carpetas de logs o datos que
+  cambian solos por uso normal: eso se marca una vez en `fim_normales.txt` (con comodines,
+  p.ej. `docker web /var/lib/mysql/*`) — si no, la alerta se ahoga en falsos positivos.
+- Cuando Monitoreo certifica un parche limpio (paso 4 = SÍ), rehace la foto del FIM con
+  `python monitoring/fim.py --ssh usuario@vulnbox --nueva-baseline`, así el parche deja de
+  salir como alerta y cualquier cambio posterior sí salta.
 - Toda alerta sale para las 5 máquinas a la vez, no solo para quien "debería" actuar —
   Ataque también necesita saber si Monitoreo o Defensa encontraron un bug nuevo.

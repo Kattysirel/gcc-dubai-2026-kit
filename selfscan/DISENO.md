@@ -126,7 +126,7 @@ la laptop con un lector de ELF propio, sin depender de `checksec` ni `readelf`.
 ## Baseline (para los monitores)
 
 Puertos, procesos, usuarios, `authorized_keys`, cron, systemd, SUID, contenedores y hashes del
-código (en el mismo formato que `monitoring/fim.py baseline`, así el FIM la usa directo).
+código (en el mismo formato que `monitoring/fim_baseline.json`, así el FIM la usa directo).
 
 ## Lo que NO hace
 

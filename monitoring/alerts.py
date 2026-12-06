@@ -50,6 +50,11 @@ COPIAS = 3
 
 
 LATIDO = "LATIDO|"  # mensajes "sigo vivo" de los vigías (ver latidos.py); no son alertas
+# "la DEFENSA va a escribir/borrar este archivo": CAMBIO|contenedor|sha256 o borrado|laptop|ruta
+# (contenedor vacío = el host). fim.py los usa para no tomar como ataque un cambio nuestro.
+CAMBIO = "CAMBIO|"
+# resumen periódico de la defensa para el dashboard: ESTADO|defensa|{json}
+ESTADO = "ESTADO|"
 
 
 class AlertBus:
@@ -96,9 +101,11 @@ class AlertBus:
         finally:
             sock.close()
 
-    def listen(self, latidos: bool = False):
+    def listen(self, latidos: bool = False, cambios: bool = False, estados: bool = False):
         """Generador: produce (timestamp, mensaje, ip) por cada alerta válida recibida.
-        Los latidos de los vigías se saltan, salvo con latidos=True (latidos.py)."""
+        Los latidos de los vigías se saltan, salvo con latidos=True (latidos.py), y los
+        anuncios de cambios de la defensa, salvo con cambios=True (fim.py), y los resúmenes de
+        estado de la defensa, salvo con estados=True (dashboard.py)."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("", self.port))
@@ -122,6 +129,10 @@ class AlertBus:
             vistos.append(mid)
             payload = texto
             if not latidos and payload.startswith(LATIDO.encode()):
+                continue
+            if not cambios and payload.startswith(CAMBIO.encode()):
+                continue
+            if not estados and payload.startswith(ESTADO.encode()):
                 continue
             yield time.strftime("%H:%M:%S"), payload.decode("utf-8", errors="replace"), addr[0]
 
@@ -154,7 +165,7 @@ def clasificar(msg: str) -> tuple[str, str]:
             break
     palabra = t.split(" ", 1)[0].rstrip(":")
     if palabra in ("FIM", "DOCKER", "TRAMPA", "FLAGWATCH", "PROCESOS", "RED", "RECURSOS", "LOGS",
-                   "SLA", "JURADO", "VIGÍA", "EQUIPO"):
+                   "SLA", "JURADO", "VIGÍA", "EQUIPO", "DEFENSA"):
         origen = palabra
     elif "scoreboard" in t.lower() or "flag(s)" in t or "EXPLOTANDO" in t:
         origen = "JURADO"
@@ -181,7 +192,7 @@ def cuerpo(msg: str) -> str:
             break
     palabra, _, resto = t.partition(" ")
     if palabra.rstrip(":") in ("FIM", "DOCKER", "TRAMPA", "FLAGWATCH", "PROCESOS", "RED", "RECURSOS",
-                               "LOGS", "EQUIPO") and resto:
+                               "LOGS", "EQUIPO", "DEFENSA") and resto:
         return resto
     return t
 

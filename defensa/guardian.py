@@ -87,7 +87,7 @@ def resumen(b: bytes | None, x: bytes | None) -> str:
 
 def deshacer(vb, ruta: str, bueno: bytes | None) -> tuple[bool, str]:
     if bueno is None:
-        rc, _, err = vb.correr(f"chattr -i {q(ruta)} 2>/dev/null; rm -f {q(ruta)}")
+        rc, _, err = vb.borrar(ruta)
         return rc == 0, err.strip()
     vb.correr(f"chattr -i {q(ruta)} 2>/dev/null; mkdir -p {q(ruta.rsplit('/', 1)[0])}")
     return vb.escribir_atomico(ruta, bueno)

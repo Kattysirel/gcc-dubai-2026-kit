@@ -73,6 +73,7 @@ def volcar_bd(vb, bd: dict) -> tuple[bytes | None, str]:
     if tipo == "sqlite":
         r = q(bd["ruta"])
         tmp = "/tmp/.defensa_bd.sqlite3"
+        vb.anunciar(tmp, None, cont, temporal=True)  # fim (docker diff) lo vería en el contenedor
         cmd = (f"rm -f {tmp}; if command -v sqlite3 >/dev/null; then sqlite3 {r} \".backup {tmp}\"; "
                f"elif command -v python3 >/dev/null; then python3 -c \"import sqlite3,sys;"
                f"a=sqlite3.connect(sys.argv[1]);b=sqlite3.connect(sys.argv[2]);a.backup(b);b.close()\" {r} {tmp}; "

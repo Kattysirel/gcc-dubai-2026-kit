@@ -16,6 +16,9 @@ defensa.py — la entrada única de la defensa. Lo de todos los días en 4 coman
                  archivo) lo REAPLICA solo, con checker y rollback        (cada 60 s)
                - volcado de BD                                           (cada 5 min)
                - espejo del código con historial                         (cada 2 min)
+               - escucha las alertas del monitoreo: si fim/trampas/procwatch avisan un 🚨,
+                 corre YA el guardián o los parches (sin esperar su turno) y, si es código
+                 de un servicio o flagwatch, dice qué comando usar para restaurar/parchar
   estado     Una pantalla: checker de cada servicio, parches puestos/perdidos, edad de los
              respaldos, últimas acciones de la defensa.
 
@@ -36,7 +39,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from comun import (DATOS, DEFENSA_DIR, VERDE, ROJO, AMARILLO, aviso, avisar_equipo, c,  # noqa: E402
+from comun import (DATOS, DEFENSA_DIR, VERDE, ROJO, AMARILLO, aviso, avisar_equipo, bus_equipo, c,  # noqa: E402
                    cargar_config, conectar, error, info, ok, q, ruta_kit, Vulnbox)
 
 # Cómo recargar según el proceso: (patrón en la línea de comando, recarga, seguro?)
@@ -252,7 +255,11 @@ def cmd_iniciar(a):
         vb.cerrar()
 
 
-def _bucle(nombre: str, cada: float, funcion, parar: threading.Event):
+MIN_ENTRE_CORRIDAS = 3.0  # s: una ráfaga de alertas no hace correr una tarea en bucle
+
+
+def _bucle(nombre: str, cada: float, funcion, parar: threading.Event, despertar: threading.Event):
+    """Corre `funcion` cada `cada` s, o antes si alguien pone `despertar` (una alerta)."""
     while not parar.is_set():
         try:
             funcion()
@@ -260,7 +267,125 @@ def _bucle(nombre: str, cada: float, funcion, parar: threading.Event):
             error(f"[{nombre}] {e}")
         except Exception as e:  # una tarea que falla no tumba a las demás
             error(f"[{nombre}] {type(e).__name__}: {e}")
-        parar.wait(cada)
+        parar.wait(MIN_ENTRE_CORRIDAS)
+        despertar.wait(max(0.0, cada - MIN_ENTRE_CORRIDAS))
+        despertar.clear()
+
+
+def _edad_s(p: Path) -> float | None:
+    return round(time.time() - p.stat().st_mtime) if p.exists() else None
+
+
+def _resumen(cfg: dict, vb, estado_parches: dict[str, str]) -> dict:
+    """Lo que el dashboard muestra en su panel Defensa (lo mismo que `estado`, sin checker)."""
+    import parchar
+    regs = parchar.leer_registro()
+    parches = [{"id": r["id"], "svc": r["servicio"], "estado": estado_parches.get(r["id"], "?"),
+                "nota": (r.get("nota") or "")[:60]}
+               for r in regs if r["estado"] in ("aplicado", "aplicado_con_fallas")]
+    completos = sorted((DATOS / "respaldos").glob("completo_*"))
+    resp = {"completo": _edad_s(completos[-1]) if completos else None,
+            "foto guardián": _edad_s(DATOS / "guardian" / "bueno" / "manifiesto.json")}
+    for s in cfg["servicios"]:
+        g = DATOS / "espejo" / s["nombre"] / ".git" / "index"
+        resp[f"espejo {s['nombre']}"] = _edad_s(g)
+        if s.get("bd"):
+            d = DATOS / "respaldos" / "bd" / s["nombre"]
+            vols = sorted(d.glob("*")) if d.exists() else []
+            resp[f"bd {s['nombre']}"] = _edad_s(vols[-1]) if vols else None
+    acciones = []
+    b = DATOS / "bitacora.jsonl"
+    for linea in (b.read_text(encoding="utf-8").splitlines()[-6:] if b.exists() else []):
+        try:
+            r = json.loads(linea)
+        except ValueError:
+            continue
+        que = r.get("ruta") or r.get("id") or r.get("servicio") or ""
+        acciones.append({"ts": r.get("ts", "")[-8:], "accion": r.get("accion", ""), "que": str(que)[:60]})
+    return {"vulnbox": vb.destino or "local", "parches": parches[:15],
+            "rollbacks": sum(r["estado"] == "deshecho_auto" for r in regs),
+            "respaldos": resp, "acciones": acciones}
+
+
+def _mandar_estado(cfg: dict, vb, bus, estado_parches: dict[str, str]):
+    """Manda el resumen al dashboard por el bus (UDP: tiene que caber en un paquete)."""
+    r = _resumen(cfg, vb, estado_parches)
+    texto = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
+    while len(texto.encode()) > 3000 and (r["acciones"] or r["parches"]):
+        (r["acciones"] or r["parches"]).pop(0 if r["acciones"] else -1)
+        texto = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
+    bus.send(f"ESTADO|defensa|{texto}")
+
+
+def _servicio_de(cfg: dict, ruta: str) -> tuple[dict, str] | None:
+    """(servicio, ruta relativa) si `ruta` está dentro de la carpeta de un servicio."""
+    for s in cfg["servicios"]:
+        base = s.get("ruta", "").rstrip("/")
+        if base and ruta.startswith(base + "/"):
+            return s, ruta[len(base) + 1:]
+    return None
+
+
+def _reaccion(cfg: dict, msg: str) -> tuple[list[str], str | None]:
+    """Qué hacer con una alerta del monitoreo: (tareas a correr YA, consejo para la persona).
+    Solo adelanta lo que vigilar ya hace solo; nunca restaura código ni reinicia nada."""
+    from alerts import CRITICA, clasificar, cuerpo
+    gravedad, origen = clasificar(msg)
+    if gravedad != CRITICA or origen not in ("FIM", "TRAMPA", "PROCESOS", "FLAGWATCH"):
+        return [], None
+    texto = cuerpo(msg)
+    if origen == "FIM":
+        if "(SISTEMA)" in texto:   # llave, cron, sudoers... -> el guardián lo deshace
+            return ["guardian"], None
+        m = re.search(r"(?:MODIFICADO|BORRADO|NUEVO) \(servicio\): (\S+)", texto)
+        consejo = None
+        if m and (sr := _servicio_de(cfg, m.group(1))):
+            svc, rel = sr
+            consejo = (f"si no fuimos nosotros: python3 defensa/respaldo.py historial {svc['nombre']}  y  "
+                       f"python3 defensa/respaldo.py restaurar {svc['nombre']} {rel} --version V "
+                       "(una versión de ANTES del cambio)")
+        return ["parches"], consejo   # ¿era un archivo parchado? -> se reaplica ya
+    if origen in ("TRAMPA", "PROCESOS"):  # un rival con shell suele dejar persistencia
+        return ["guardian"], None
+    m = re.match(r"(\S+):", texto)   # FLAGWATCH: "<servicio>: flag ..." -> hay que parchar
+    nombre = m.group(1) if m else "el servicio"
+    return [], (f"{nombre} está perdiendo flags: buscar el bug y  python3 defensa/parchar.py editar "
+                f"{nombre} RUTA  (el exploit del rival lo guarda flagwatch)")
+
+
+def _escuchar_monitoreo(cfg: dict, bus, despertadores: dict[str, threading.Event]):
+    """Hilo: lee las alertas del bus y despierta al guardián o a los parches al instante."""
+    for _ts, msg, ip in bus.listen():
+        try:
+            tareas, consejo = _reaccion(cfg, msg)
+        except Exception as e:  # una alerta rara no tumba la escucha
+            error(f"[monitoreo] {type(e).__name__}: {e}")
+            continue
+        listas = [t for t in tareas if t in despertadores]
+        if listas:
+            info(f"[monitoreo] {msg[:140]}  ->  corro ya: {', '.join(listas)}")
+            for t in listas:
+                despertadores[t].set()
+        if consejo:
+            aviso(f"[monitoreo] {msg[:140]}")
+            print(f"            {consejo}", flush=True)
+
+
+def _revisar_ssh(cfg, vb, bus):
+    """Marca la defensa como ciega en su latido mientras no pueda hablar con el vulnbox."""
+    try:
+        rc, _, err = vb.correr("true", timeout=20)
+        motivo = None if rc == 0 else (err.strip().splitlines() or [f"rc={rc}"])[-1][:120]
+    except Exception as e:  # timeout u otro fallo del ssh
+        motivo = f"{type(e).__name__}: {e}"[:120]
+    if motivo and "vulnbox" not in bus.ciegos:
+        bus.ciego("vulnbox", f"sin SSH al vulnbox: {motivo}")
+        error(f"[ssh] sin conexión al vulnbox: {motivo}")
+        avisar_equipo(cfg, f"🚨 sin SSH al vulnbox, la defensa está CIEGA ({motivo})")
+    elif not motivo and "vulnbox" in bus.ciegos:
+        bus.ve("vulnbox")
+        ok("[ssh] conexión al vulnbox de vuelta")
+        avisar_equipo(cfg, "✅ SSH al vulnbox de vuelta, la defensa vuelve a vigilar")
 
 
 def cmd_vigilar(a):
@@ -275,6 +400,7 @@ def cmd_vigilar(a):
         activos = [r for r in parchar.leer_registro() if r["estado"] in ("aplicado", "aplicado_con_fallas")]
         for reg in activos:
             estado = parchar.estado_en_vulnbox(vb, cfg, reg)
+            estado_parches[reg["id"]] = estado
             if estado == "original":
                 aviso(f"[parches] {reg['id']} desapareció del vulnbox: lo reaplico")
                 avisar_equipo(cfg, f"🔄 parche {reg['id']} desapareció (¿reset?): reaplicando")
@@ -285,6 +411,7 @@ def cmd_vigilar(a):
                 error(f"[parches] el archivo de {reg['id']} cambió y no es ni el original ni el parche")
                 avisar_equipo(cfg, f"🚨 alguien cambió el archivo parchado de {reg['servicio']} ({reg['id']})")
     avisados: set[str] = set()
+    estado_parches: dict[str, str] = {}  # id -> puesto/original/otro/mezcla (para el dashboard)
 
     tareas = []
     if (guardian.BUENO / "manifiesto.json").exists():
@@ -296,9 +423,23 @@ def cmd_vigilar(a):
     if any(s.get("bd") for s in cfg["servicios"]):
         tareas.append(("bd", a.bd, lambda: respaldo.cmd_bd(cfg, vb, _ns(servicio=None, cada=None, guardar=50))))
     tareas.append(("espejo", a.espejo, lambda: respaldo.cmd_espejo(cfg, vb, _ns(servicio=None, cada=None, silencioso=True))))
+    # Latido para latidos.py / dashboard: "defensa <vulnbox>" (--esperados defensa). Si se
+    # corta el SSH, el latido sigue pero dice "ciego" y se avisa al equipo una vez.
+    bus = bus_equipo(cfg)
+    if bus:
+        bus.latir(f"defensa {vb.destino or 'local'}")
+        tareas.append(("ssh", 10, lambda: _revisar_ssh(cfg, vb, bus)))
+        tareas.append(("dashboard", 15, lambda: _mandar_estado(cfg, vb, bus, estado_parches)))
+    else:
+        aviso("Sin secret.txt del monitoreo: la defensa no late ni avisa por el bus")
+    despertadores = {nombre: threading.Event() for nombre, _, _ in tareas}
     for nombre, cada, f in tareas:
         info(f"{nombre}: cada {cada:g}s")
-        threading.Thread(target=_bucle, args=(nombre, cada, f, parar), daemon=True).start()
+        threading.Thread(target=_bucle, args=(nombre, cada, f, parar, despertadores[nombre]),
+                         daemon=True).start()
+    if bus:  # alertas del monitoreo (fim, trampas, procwatch, flagwatch) -> reaccionar ya
+        info("monitoreo: escuchando el bus (fim/trampas/procesos adelantan guardián y parches)")
+        threading.Thread(target=_escuchar_monitoreo, args=(cfg, bus, despertadores), daemon=True).start()
     try:
         while True:
             time.sleep(1)

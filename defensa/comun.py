@@ -112,6 +112,27 @@ class Vulnbox(Remoto):
 
     def __init__(self, destino: str | None, nombre: str = "defensa"):
         super().__init__(destino, nombre)
+        self.bus = None  # bus del monitoreo (conectar lo pone): para anunciar cambios a fim
+
+    def anunciar(self, ruta: str, datos: bytes | None, contenedor: str | None = None,
+                 temporal: bool = False):
+        """Avisa a fim.py (por el bus firmado) que la DEFENSA va a dejar `ruta` con este
+        contenido (None = borrado; temporal = existe un rato y se borra), para que no lo tome
+        como ataque y actualice su foto.
+        Se manda ANTES de tocar el archivo: así fim nunca ve el cambio sin el anuncio."""
+        if not self.bus:
+            return
+        h = "temporal" if temporal else \
+            hashlib.sha256(datos).hexdigest() if datos is not None else "borrado"
+        try:
+            self.bus.send(f"CAMBIO|{contenedor or ''}|{h}|{socket.gethostname()}|{ruta}"[:1000])
+        except Exception as e:  # el anuncio nunca debe frenar la defensa
+            aviso(f"no se pudo anunciar el cambio a fim: {e}")
+
+    def borrar(self, ruta: str, contenedor: str | None = None):
+        """rm -f (quitando antes chattr +i), anunciado a fim."""
+        self.anunciar(ruta, None, contenedor)
+        return self.correr(f"chattr -i {q(ruta)} 2>/dev/null; rm -f {q(ruta)}", contenedor=contenedor)
 
     def correr(self, comando: str, timeout: float = 30, binario: bool = False,
                entrada: bytes | None = None, contenedor: str | None = None):
@@ -142,13 +163,14 @@ class Vulnbox(Remoto):
         chequeo = ""
         if validar:
             v = validar.replace("{f}", q(tmp))
-            chequeo = (f"{{ {v}; }} >/tmp/.defensa_val 2>&1; r=$?; "
-                       f"if [ $r -ne 0 ] && [ $r -ne 127 ]; then cat /tmp/.defensa_val >&2; "
+            chequeo = (f"val=$( {{ {v}; }} 2>&1 ); r=$?; "
+                       f"if [ $r -ne 0 ] && [ $r -ne 127 ]; then printf '%s\\n' \"$val\" >&2; "
                        f"rm -f {q(tmp)}; exit 3; fi; ")
         cmd = (f"cat > {q(tmp)} || exit 1; {chequeo}"
                f"if [ -e {q(ref)} ]; then chown --reference={q(ref)} {q(tmp)} 2>/dev/null; "
                f"chmod --reference={q(ref)} {q(tmp)} 2>/dev/null; fi; "
                f"mv -f {q(tmp)} {q(ruta)} || {{ rm -f {q(tmp)}; exit 1; }}")
+        self.anunciar(ruta, datos, contenedor)
         rc, _, err = self.correr(cmd, entrada=datos, contenedor=contenedor, timeout=120)
         if rc == 3:
             return False, "el archivo nuevo NO pasó la validación (no se tocó nada):\n" + err.strip()[-1500:]
@@ -160,6 +182,10 @@ def conectar(cfg: dict, destino: str | None = None, local: bool = False) -> Vuln
     if not local and not d:
         sys.exit("[X] Falta `vulnbox: usuario@ip` en defensa.yaml (o --vulnbox).")
     vb = Vulnbox(d)
+    try:
+        vb.bus = bus_equipo(cfg)
+    except Exception as e:  # sin bus la defensa funciona igual (fim avisará de nuestros cambios)
+        aviso(f"sin bus del monitoreo: {e}")
     vb.preparar("sin root la defensa no puede cambiar casi nada")
     return vb
 
@@ -270,19 +296,31 @@ def bitacora(accion: str, **datos):
 
 
 _bus = None
+ICONOS = ("🚨", "✅", "🟢", "🔄", "🟡", "⚠")
+
+
+def bus_equipo(cfg: dict):
+    """El bus de alertas del monitoreo (uno por proceso), o None si no hay secret.txt."""
+    global _bus
+    if _bus is None:
+        ruta = ruta_kit(cfg, cfg.get("alert_secret"))
+        if not ruta or not ruta.exists():
+            return None
+        from alerts import AlertBus
+        _bus = AlertBus(secret=ruta.read_text().strip())
+    return _bus
 
 
 def avisar_equipo(cfg: dict, mensaje: str):
-    """Manda el mensaje por el bus de alertas del monitoreo (si hay secret.txt)."""
-    global _bus
-    ruta = ruta_kit(cfg, cfg.get("alert_secret"))
-    if not ruta or not ruta.exists():
-        return
+    """Manda el mensaje por el bus de alertas del monitoreo (si hay secret.txt). Va con la
+    palabra DEFENSA al principio: alerts.py y el dashboard la muestran con ese origen."""
     try:
-        if _bus is None:
-            from alerts import AlertBus
-            _bus = AlertBus(secret=ruta.read_text().strip())
-        _bus.send(f"DEFENSA {socket.gethostname()}: {mensaje}"[:400])
+        bus = bus_equipo(cfg)
+        if bus:
+            # "🚨 DEFENSA laptop: texto": ícono primero (gravedad), luego el origen
+            icono = next((i for i in ICONOS if mensaje.startswith(i)), "")
+            texto = mensaje[len(icono):].lstrip("\ufe0f ").lstrip()
+            bus.send(f"{icono + ' ' if icono else ''}DEFENSA {socket.gethostname()}: {texto}"[:400])
     except Exception as e:  # el aviso nunca debe tumbar la acción de defensa
         aviso(f"no se pudo avisar al equipo: {e}")
 

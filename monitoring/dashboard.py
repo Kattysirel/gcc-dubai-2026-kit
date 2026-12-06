@@ -5,6 +5,8 @@ Dashboard HTML (item 12) para la máquina de Monitoreo: una sola página en el n
   - Servicios: último estado y SLA de cada servicio según sla_monitor.py (sla_log.jsonl)
   - Jurado: lo que dice el scoreboard oficial (scoreboard_log.jsonl de scoreboard_monitor.py)
   - Vigías: quién está latiendo, quién está ciego o mudo (latidos del bus, item 10)
+  - Defensa: parches puestos/perdidos, edad de los respaldos y últimas acciones, según el
+    resumen que manda `defensa.py vigilar` por el bus cada 15 s (corre en otra laptop)
   - Alertas: todo lo que llega por el bus, con color por gravedad y filtros por origen
 
 Solo muestra; no manda nada ni toca el vulnbox. La página no usa nada de internet (todo
@@ -28,7 +30,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from alerts import DEFAULT_PORT, LATIDO, AlertBus, clasificar, cuerpo
+from alerts import DEFAULT_PORT, ESTADO, LATIDO, AlertBus, clasificar, cuerpo
 
 MAX_ALERTAS = 500
 MIN_SILENCIO = 30.0  # igual que latidos.py
@@ -56,6 +58,7 @@ class Estado:
         self.sla_log, self.sb_log = sla_log, sb_log
         self.alertas: deque[dict] = deque(maxlen=MAX_ALERTAS)
         self.vigias: dict[str, dict] = {}
+        self.defensa: dict[str, dict] = {}  # laptop -> último resumen de defensa.py vigilar
         self.lock = threading.Lock()
         self.n = 0
         if historial:  # lo que alerts.py listen guardó antes de que abriéramos el dashboard
@@ -82,6 +85,13 @@ class Estado:
                 self.vigias[clave] = {"nombre": nombre, "host": host, "ip": ip, "pid": pid,
                                       "intervalo": intervalo, "estado": estado, "visto": time.time(),
                                       "reinicios": reinicios}
+            elif msg.startswith(ESTADO + "defensa|"):
+                try:
+                    d = json.loads(msg[len(ESTADO + "defensa|"):])
+                except ValueError:
+                    return
+                if isinstance(d, dict):
+                    self.defensa[ip] = {"datos": d, "ip": ip, "visto": time.time()}
             else:
                 self._agregar(time.time(), msg, ip)
 
@@ -126,10 +136,12 @@ class Estado:
                 mudo = hace > max(MIN_SILENCIO, 3 * v["intervalo"])
                 vigias.append({**v, "hace": hace,
                                "situacion": "MUDO" if mudo else ("CIEGO" if v["estado"] != "ok" else "OK")})
+            defensa = [{**v["datos"], "ip": v["ip"], "hace": ahora - v["visto"]}
+                       for v in sorted(self.defensa.values(), key=lambda v: v["ip"])]
             criticas_10m = sum(1 for a in self.alertas
                                if a["gravedad"] == "CRITICA" and ahora - a["t"] < 600)
         return {"hora": time.strftime("%H:%M:%S"), "alertas": alertas, "vigias": vigias,
-                "servicios": self.servicios(), "jurado": self.jurado(),
+                "servicios": self.servicios(), "jurado": self.jurado(), "defensa": defensa,
                 "criticas_10m": criticas_10m}
 
 
@@ -177,6 +189,7 @@ td.det{white-space:normal;color:var(--tenue);font-size:12px}
   <section><h2>Servicios (sla_monitor)</h2><div id="servicios"></div></section>
   <section><h2>Jurado (scoreboard)</h2><div id="jurado"></div></section>
   <section><h2>Vigías</h2><div id="vigias"></div></section>
+  <section><h2>Defensa (defensa.py vigilar)</h2><div id="defensa"></div></section>
  </div>
  <section><h2>Alertas</h2><div id="filtros"></div><div id="alertas"></div></section>
 </main>
@@ -209,6 +222,21 @@ function pintarVigias(vs){const d=$("vigias");d.replaceChildren();
  if(!vs.length){d.appendChild(el("div","ningún vigía ha latido (¿corren con --alert-secret?)","vacio"));return}
  d.appendChild(tabla(["vigía","máquina","situación","hace","reinicios",""],vs.map(v=>
   [v.nombre,v.host,[v.situacion,v.situacion==="OK"?"ok":"cr"],hace(v.hace),[v.reinicios||"",v.reinicios?"av":""],[v.estado==="ok"?"":v.estado,"det"]])))}
+const PARCHE={puesto:["puesto","ok"],original:["PERDIDO","cr"],otro:["CAMBIADO","cr"],mezcla:["CAMBIADO","cr"]};
+function edadResp(s,extra){if(s==null)return["nunca","cr"];s+=extra;return[hace(s),s<900?"ok":"av"]}
+function pintarDefensa(ds){const d=$("defensa");d.replaceChildren();
+ if(!ds.length){d.appendChild(el("div","sin datos: correr defensa.py vigilar con el mismo secret.txt","vacio"));return}
+ ds.forEach(x=>{const viejo=x.hace>60;
+  d.appendChild(el("div",`${x.vulnbox} · desde ${x.ip} · hace ${hace(x.hace)}${viejo?" (¿se cayó vigilar?)":""}`,viejo?"cr":"in"));
+  const ps=x.parches||[];
+  if(ps.length)d.appendChild(tabla(["parche","servicio","estado","nota"],ps.map(p=>{const e=PARCHE[p.estado]||[p.estado,"av"];
+   return[p.id,p.svc,e,[p.nota,"det"]]})));
+  else d.appendChild(el("div","sin parches puestos","vacio"));
+  if(x.rollbacks)d.appendChild(el("div",`rollbacks automáticos: ${x.rollbacks}`,"av"));
+  const r=Object.entries(x.respaldos||{});
+  if(r.length)d.appendChild(tabla(["respaldo","edad"],r.map(([k,v])=>[k,edadResp(v,x.hace)])));
+  const ac=x.acciones||[];
+  if(ac.length)d.appendChild(tabla(["hora","acción",""],ac.slice().reverse().map(a=>[a.ts,a.accion,[a.que,"det"]])))})}
 function pintarFiltros(){const f=$("filtros");const origenes=[...new Set(alertas.map(a=>a.origen))].sort();
  const claves=["CRITICA","AVISO","OK",...origenes];if(f.dataset.k===claves.join())return;f.dataset.k=claves.join();f.replaceChildren();
  claves.forEach(k=>{const l=el("label"),c=el("input");c.type="checkbox";c.checked=!ocultos.has(k);
@@ -222,13 +250,14 @@ async function tic(){try{const r=await fetch("estado.json?desde="+ultimo,{cache:
  $("hora").textContent="actualizado "+e.hora;
  const nuevas=new Set(e.alertas.map(a=>a.id));if(e.alertas.length){ultimo=e.alertas[e.alertas.length-1].id;
   alertas=alertas.concat(e.alertas).slice(-500);if(!primera&&e.alertas.some(a=>a.gravedad==="CRITICA"))beep()}
- pintarServicios(e.servicios);pintarJurado(e.jurado||{});pintarVigias(e.vigias);pintarFiltros();
+ pintarServicios(e.servicios);pintarJurado(e.jurado||{});pintarVigias(e.vigias);pintarDefensa(e.defensa||[]);pintarFiltros();
  if(e.alertas.length||primera)pintarAlertas(primera?null:nuevas);
  const caidos=e.servicios.filter(s=>s.estado!=="OK").length+(e.jurado.servicios||[]).filter(s=>s.estado!=="OK").length;
  const malV=e.vigias.filter(v=>v.situacion!=="OK").length;
- const sem=$("semaforo");const rojo=caidos||malV||e.criticas_10m;
+ const perdidos=(e.defensa||[]).reduce((n,x)=>n+(x.parches||[]).filter(p=>p.estado!=="puesto"&&p.estado!=="?").length,0);
+ const sem=$("semaforo");const rojo=caidos||malV||e.criticas_10m||perdidos;
  sem.textContent=rojo?"REVISAR":"TODO OK";sem.className=rojo?"bg-cr":"bg-ok";
- $("resumen").textContent=`${caidos} servicio(s) mal · ${malV} vigía(s) mudo/ciego · ${e.criticas_10m} crítica(s) en 10 min`;
+ $("resumen").textContent=`${caidos} servicio(s) mal · ${malV} vigía(s) mudo/ciego · ${e.criticas_10m} crítica(s) en 10 min${perdidos?` · ${perdidos} parche(s) perdido(s)`:""}`;
  document.title=(rojo?"🚨 ":"")+"Monitoreo";primera=false
 }catch(err){$("hora").textContent="⚠ sin conexión con dashboard.py";$("semaforo").textContent="SIN DATOS";$("semaforo").className="bg-av"}}
 tic();setInterval(tic,2000);
@@ -256,7 +285,7 @@ def main():
                     Path(args.historial) if args.historial else None)
 
     def escuchar():
-        for _ts, msg, ip in bus.listen(latidos=True):
+        for _ts, msg, ip in bus.listen(latidos=True, estados=True):
             estado.mensaje(msg, ip)
 
     threading.Thread(target=escuchar, daemon=True).start()

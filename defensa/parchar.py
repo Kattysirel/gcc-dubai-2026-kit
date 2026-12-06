@@ -172,7 +172,7 @@ def poner(vb, svc, archivos: dict[str, bytes | None], originales: dict[str, byte
     hechos = []
     for ruta, datos in archivos.items():
         if datos is None:
-            rc, _, err = vb.correr(f"rm -f {q(ruta)}", contenedor=cont)
+            rc, _, err = vb.borrar(ruta, contenedor=cont)
             listo = rc == 0
         else:
             problema = validar_elf(originales.get(ruta), datos) if validar else None
@@ -185,7 +185,7 @@ def poner(vb, svc, archivos: dict[str, bytes | None], originales: dict[str, byte
         if not listo:
             for r in hechos:  # todo o nada
                 vb.escribir_atomico(r, originales[r], contenedor=cont) if originales[r] is not None \
-                    else vb.correr(f"rm -f {q(r)}", contenedor=cont)
+                    else vb.borrar(r, contenedor=cont)
             return [], f"{ruta}: {err}"
         hechos.append(ruta)
     return hechos, None

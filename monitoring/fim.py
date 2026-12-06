@@ -36,6 +36,13 @@ un minuto después. La copia de "antes" sirve para restaurar a mano.
 Solo observa: NUNCA restaura ni borra nada. La alerta dice cómo mirar el cambio; restaurar
 (patch/rollback.sh) lo decide una persona.
 
+Cambios de NUESTRA defensa (defensa/: parches, restaurar, guardian): con --alert-secret, fim
+escucha en el bus los anuncios firmados que la defensa manda ANTES de escribir o borrar. Si el
+archivo quedó exactamente con el contenido anunciado (mismo sha256), no es 🚨: sale
+"✅ cambio de la DEFENSA" y la foto se actualiza sola (ya no hace falta --nueva-baseline
+después de un parche). Dentro de contenedores (docker diff no da hash) basta con que la ruta
+se haya anunciado en los últimos 10 min. Si el anuncio se pierde, sale la alerta normal.
+
 Uso:
     # primera vez: las carpetas de los servicios EN el vulnbox (quedan guardadas en la foto)
     python fim.py --ssh usuario@ip-vulnbox --rutas /home/ctf/servicio1 /opt/servicio2 \
@@ -58,6 +65,7 @@ import re
 import shlex
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 
@@ -108,6 +116,10 @@ CARPETAS_TEMP = ("/tmp/", "/dev/shm/", "/var/tmp/", "/run/user/")
 FIRMAS_EJECUTABLES = [(b"#!", "script (#!)"), (b"\x7fELF", "binario ELF"), (b"<?php", "PHP"),
                       (b"<?=", "PHP"), (b"<%", "JSP/ASP"), (b"MZ", "ejecutable Windows"),
                       (b"\xca\xfe\xba\xbe", "clase Java")]
+
+# Anuncios de la defensa (ver alerts.CAMBIO): cuánto valen y los temporales de su escritura.
+VENTANA_DEFENSA = 600            # s: anuncios sin hash (contenedores, temporales) valen esto
+TMP_DEFENSA = re.compile(r"\.defensa\d+\.tmp$")   # temporal de escribir_atomico (dura < 1 s)
 
 TAM_COPIA = 256 * 1024          # copias de "antes" de archivos hasta este tamaño
 TAM_EVIDENCIA = 5 * 1024 * 1024  # evidencia del "después" hasta este tamaño
@@ -298,6 +310,75 @@ class FimWatch:
         self.normales: list[str] = []
         self.ya_avisado: set[str] = set()   # clave|estado ya avisados
         self.activos: dict[str, str] = {}   # clave -> descripción del cambio vigente
+        # anuncios de la defensa: (contenedor o "", ruta) -> (sha256|borrado|temporal, laptop, t)
+        self.propios: dict[tuple[str, str], tuple[str, str, float]] = {}
+        self.propios_hash: dict[str, tuple[str, str, float]] = {}  # sha256 -> (laptop, ruta, t)
+
+    # ---------- cambios de nuestra defensa ----------
+    def escuchar_defensa(self):
+        """Hilo: guarda los anuncios CAMBIO|... que la defensa manda antes de tocar un archivo."""
+        from alerts import CAMBIO
+        for _ts, msg, _ip in self.bus.listen(cambios=True):
+            if not msg.startswith(CAMBIO):
+                continue
+            try:
+                cont, h, quien, ruta = msg[len(CAMBIO):].split("|", 3)
+            except ValueError:
+                continue
+            ahora = time.time()
+            self.propios[(cont, ruta)] = (h, quien, ahora)
+            if len(h) == 64:
+                self.propios_hash[h] = (quien, ruta, ahora)
+
+    def propio_host(self, ruta: str, b: dict | None) -> tuple[str, bool] | None:
+        """(laptop, es_temporal) si el estado actual de `ruta` en el host es obra de la defensa."""
+        ahora = time.time()
+        sin_tmp = TMP_DEFENSA.sub("", ruta)
+        if sin_tmp != ruta:  # temporal de escribir_atomico, anunciado con su archivo final
+            p = next((v for (c, r), v in list(self.propios.items()) if r == sin_tmp), None)
+            return (p[1], True) if p and ahora - p[2] < VENTANA_DEFENSA else None
+        p = self.propios.get(("", ruta))
+        if p:
+            h, quien, t = p
+            if h == "temporal":
+                return (quien, True) if ahora - t < VENTANA_DEFENSA else None
+            if b is None:
+                return (quien, False) if h == "borrado" else None
+            if b.get("hash") == h:
+                return quien, False
+        # servicio en contenedor con la carpeta montada: la defensa anunció la ruta de ADENTRO
+        # y fim ve la del host. Vale si coincide el contenido y el nombre del archivo.
+        ph = self.propios_hash.get(b["hash"]) if b and b.get("hash") else None
+        if ph:
+            quien, r, t = ph
+            if r.rsplit("/", 1)[-1] == ruta.rsplit("/", 1)[-1] and ahora - t < VENTANA_DEFENSA:
+                return quien, False
+        return None
+
+    def propio_docker(self, nombre: str, ruta: str, tipo: str) -> tuple[str, bool] | None:
+        """(laptop, silencioso) si el cambio en el contenedor lo anunció la defensa hace poco.
+        silencioso: carpetas que cambiaron porque cambió algo adentro, y temporales."""
+        ahora = time.time()
+        sin_tmp = TMP_DEFENSA.sub("", ruta)
+        for (c, r), (h, quien, t) in list(self.propios.items()):  # el hilo del bus agrega
+            if c != nombre or ahora - t > VENTANA_DEFENSA:
+                continue
+            if r == ruta:
+                if h == "temporal":
+                    return quien, True
+                if (tipo == "D") == (h == "borrado"):
+                    return quien, False
+            elif r == sin_tmp:
+                return quien, True
+            elif tipo in ("A", "C") and r.startswith(ruta.rstrip("/") + "/"):
+                return quien, True
+        return None
+
+    def olvidar_aviso(self, clave: str):
+        """El cambio vigente de `clave` ya no cuenta: si vuelve a cambiar, se avisa de nuevo."""
+        for k in (clave, clave + "#perm"):
+            self.activos.pop(k, None)
+            self.ya_avisado = {a for a in self.ya_avisado if not a.startswith(k + "|")}
 
     # ---------- salida ----------
     def alertar(self, nivel: str, msg: str, extra=(), clave: str | None = None) -> bool:
@@ -486,6 +567,21 @@ class FimWatch:
             if a == b or (a and b and {k: v for k, v in a.items() if k != "tam"} ==
                           {k: v for k, v in b.items() if k != "tam"} and a["hash"]):
                 continue  # igual (si hay hash, el tamaño no aporta nada)
+            propio = self.propio_host(ruta, b)
+            if propio:
+                quien, temporal = propio
+                if not temporal:  # la foto pasa a ser lo que dejó la defensa
+                    if b is None:
+                        base.pop(ruta, None)
+                    else:
+                        base[ruta] = b
+                        self.guardar_copias({"svc": {}, "sis": {}, zona: {ruta: b}})
+                    self.guardar_baseline()
+                    self.olvidar_aviso(clave)
+                    que = "borró" if b is None else ("creó" if a is None else "cambió")
+                    self.alertar("VERDE", f"Cambio de la DEFENSA ({quien}) — {que} {ruta}; foto "
+                                          "actualizada", clave=f"defensa {clave} {time.time()}")
+                continue
             vistos.add(clave)
             extra_sis = [f"pista: {pista(ruta)}"] if es_sis else []
             if a and not b:
@@ -620,6 +716,19 @@ class FimWatch:
                 clave = f"docker {nombre} {ruta}"
                 if self.es_normal(clave):
                     continue
+                propio = self.propio_docker(nombre, ruta, tipo)
+                if propio:  # la foto del contenedor pasa a incluir este cambio
+                    quien, silencioso = propio
+                    lineas_base = [l for l in self.base["docker"][nombre] if l[2:] != ruta]
+                    self.base["docker"][nombre] = lineas_base + [f"{tipo} {ruta}"]
+                    self.guardar_baseline()
+                    self.olvidar_aviso(clave)
+                    if not silencioso:
+                        que = {"A": "creó", "C": "cambió", "D": "borró"}[tipo]
+                        self.alertar("VERDE", f"Cambio de la DEFENSA ({quien}) — {que} {ruta} dentro "
+                                              f"del contenedor {nombre}; foto actualizada",
+                                     clave=f"defensa {clave} {time.time()}")
+                    continue
                 vistos.add(clave)
                 if not self.marcar(clave, tipo):
                     continue
@@ -669,6 +778,8 @@ class FimWatch:
     # ---------- bucle ----------
     def correr(self):
         self.cargar_o_crear_baseline()
+        if self.bus:
+            threading.Thread(target=self.escuchar_defensa, daemon=True).start()
         ultimo, fallando = 0.0, False
         while True:
             try:

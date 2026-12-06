@@ -31,13 +31,16 @@ from __future__ import annotations
 
 import argparse
 import re
+import shlex
 import subprocess
 import sys
 import time
 from collections import defaultdict, deque
 from pathlib import Path
 
-FLAG_RE = re.compile(r"[A-Za-z0-9+/=_-]{20,64}={0,2}")
+# formato de flag del juego (ForcAD). Antes era "cualquier texto largo" y saltaba con huellas
+# SSH, tokens JWT, hashes... Se cambia con --regex si el día del juego el formato es otro.
+FLAG_RE = re.compile(r"[A-Z0-9]{31}=")
 
 ATTACK_PATTERNS = {
     "path_traversal": re.compile(r"\.\./|%2e%2e%2f", re.IGNORECASE),
@@ -73,16 +76,27 @@ def follow(path: Path):
 
 
 def follow_remote(remote: str, remote_path: str):
-    """Para cuando el log vive en el vulnbox y corren esto desde su laptop."""
-    proc = subprocess.Popen(
-        ["ssh", remote, f"tail -n0 -F {remote_path}"],
-        stdout=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        yield line.rstrip("\n")
+    """Para cuando el log vive en el vulnbox y corren esto desde su laptop.
+
+    Si el SSH se corta, lo avisa (línea especial __SSH_CAIDO__) y reintenta cada 5s."""
+    cmd = (f"S=; sudo -n true 2>/dev/null && S='sudo -n'; "
+           f"$S tail -n0 -F {shlex.quote(remote_path)}")
+    while True:
+        proc = subprocess.Popen(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+             "-o", "ServerAliveInterval=10", remote, cmd],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            yield line.rstrip("\n")
+        proc.wait()
+        yield "__SSH_CAIDO__"
+        time.sleep(5)
 
 
 def analyze_line(line: str, source: str, bursts: dict[str, deque]) -> list[str]:
@@ -92,8 +106,8 @@ def analyze_line(line: str, source: str, bursts: dict[str, deque]) -> list[str]:
         if pattern.search(line):
             alerts.append(f"[{source}] posible {name}: {line[:120]}")
 
-    for flag in FLAG_RE.findall(line):
-        alerts.append(f"[{source}] string con forma de flag en el log: {flag[:30]}...")
+    # (las flags en los logs son normales: el checker las guarda cada ronda. Se muestran
+    # aparte como "info" en la terminal y no se mandan al equipo; ver handle() en main)
 
     for ip in set(IP_RE.findall(line)):
         now = time.monotonic()
@@ -112,7 +126,10 @@ def main():
     parser.add_argument("logs", nargs="+", help="archivos de log locales a seguir")
     parser.add_argument("--remote", help="user@host si los logs están en el vulnbox remoto")
     parser.add_argument("--alert-secret", help="secret.txt para retransmitir alertas al equipo")
+    parser.add_argument("--regex", help=f"regex de flag (por defecto {FLAG_RE.pattern})")
     args = parser.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)
+    flag_re = re.compile(args.regex) if args.regex else FLAG_RE
 
     bus = None
     if args.alert_secret:
@@ -124,7 +141,21 @@ def main():
     bursts: dict[str, deque] = defaultdict(deque)
 
     def handle(source: str, gen):
+        caido = False
         for line in gen:
+            if line == "__SSH_CAIDO__":
+                if not caido:
+                    msg = f"[{source}] se cortó el SSH al vulnbox: no se están leyendo los logs (reintentando)"
+                    print(f"{time.strftime('%H:%M:%S')} ⚠️  {msg}")
+                    if bus:
+                        bus.send(msg[:200])
+                caido = True
+                continue
+            if caido:
+                print(f"{time.strftime('%H:%M:%S')} ✅ [{source}] volvió el SSH, leyendo logs otra vez")
+                caido = False
+            if flag_re.search(line):
+                print(f"{time.strftime('%H:%M:%S')} ·  [{source}] info: flag en el log: {line[:120]}")
             for alert in analyze_line(line, source, bursts):
                 print(f"{time.strftime('%H:%M:%S')} ⚠️  {alert}")
                 if bus:

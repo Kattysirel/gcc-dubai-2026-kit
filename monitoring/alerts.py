@@ -29,11 +29,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import os
 import socket
 import time
+from collections import deque
 
 DEFAULT_PORT = 44544
 MAGIC = b"GCCKIT1"  # para descartar basura/broadcast ajeno de un vistazo
+
+# UDP broadcast no garantiza entrega (por wifi se pierden paquetes, en pruebas 1 de cada ~30
+# incluso en la misma máquina). Cada alerta se manda COPIAS veces con un id; el que escucha
+# descarta las copias repetidas. Así una alerta perdida es muy improbable.
+COPIAS = 3
 
 
 class AlertBus:
@@ -45,30 +52,44 @@ class AlertBus:
         return hmac.new(self.key, payload, hashlib.sha256).digest()
 
     def send(self, message: str, broadcast_addr: str = "255.255.255.255"):
-        payload = message.encode("utf-8")
+        payload = os.urandom(4).hex().encode() + b" " + message.encode("utf-8")
         packet = MAGIC + self._sign(payload) + b"|" + payload
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.sendto(packet, (broadcast_addr, self.port))
-        sock.close()
+        try:
+            for i in range(COPIAS):
+                sock.sendto(packet, (broadcast_addr, self.port))
+                if i < COPIAS - 1:
+                    time.sleep(0.005)
+        except OSError:
+            pass  # sin red: la alerta igual quedó impresa en la terminal de quien la mandó
+        finally:
+            sock.close()
 
     def listen(self):
         """Generador: produce (timestamp, mensaje) por cada alerta válida recibida."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("", self.port))
+        vistos: deque[bytes] = deque(maxlen=500)
         while True:
             data, addr = sock.recvfrom(4096)
             if not data.startswith(MAGIC):
                 continue
             rest = data[len(MAGIC):]
-            try:
-                sig, payload = rest.split(b"|", 1)
-            except ValueError:
+            # la firma son 32 bytes binarios y PUEDE contener el byte "|": no partir con
+            # split (eso descartaba ~1 de cada 8 alertas válidas), cortar por largo fijo.
+            sig, sep, payload = rest[:32], rest[32:33], rest[33:]
+            if sep != b"|":
                 continue
             expected = self._sign(payload)
             if not hmac.compare_digest(sig, expected):
                 continue  # firma inválida: no es de nuestro equipo, se ignora
+            mid, _, texto = payload.partition(b" ")
+            if mid in vistos:
+                continue  # copia repetida de una alerta que ya mostramos
+            vistos.append(mid)
+            payload = texto
             yield time.strftime("%H:%M:%S"), payload.decode("utf-8", errors="replace"), addr[0]
 
 

@@ -23,11 +23,11 @@ Uso:
     # primera vez, o justo después de aplicar un parche a propósito:
     python fim.py baseline --remote user@vulnbox /ruta/servicio1 /ruta/servicio2 --out baseline.json
 
-    # una sola revisión:
-    python fim.py check --remote user@vulnbox --baseline baseline.json
+    # una sola revisión (el user@vulnbox y las rutas ya quedaron guardados en el baseline):
+    python fim.py check --baseline baseline.json
 
-    # vigilancia continua con alertas al equipo:
-    python fim.py watch --remote user@vulnbox --baseline baseline.json --interval 20 --alert-secret secret.txt
+    # vigilancia continua con alertas al equipo (avisa cada cambio UNA vez, no en cada vuelta):
+    python fim.py watch --baseline baseline.json --interval 20 --alert-secret secret.txt
 
 Requiere: cliente SSH (ya lo usan en todo el kit) y que `sha256sum` exista en el vulnbox
 (viene en casi cualquier Linux; si no, usar `shasum -a 256` cambiando REMOTE_HASH_CMD abajo).
@@ -36,24 +36,42 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
+import sys
 import time
 
 REMOTE_HASH_CMD = "sha256sum"
 
 
+class SinConexion(Exception):
+    """El vulnbox no respondió: NO es lo mismo que 'todos los archivos fueron borrados'."""
+
+
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+
+
 def remote_snapshot(remote: str, paths: list[str]) -> dict[str, str]:
-    """Pide al vulnbox el hash de cada archivo bajo `paths`, en una sola conexión SSH."""
-    quoted_paths = " ".join(f"'{p}'" for p in paths)
+    """Pide al vulnbox el hash de cada archivo bajo `paths`, en una sola conexión SSH.
+
+    Usa `sudo -n` si está disponible (para leer archivos de root), con baja prioridad (nice).
+    Si la conexión falla lanza SinConexion en vez de devolver una lista vacía."""
+    quoted_paths = " ".join(shlex.quote(p) for p in paths)
     remote_cmd = (
-        f"find {quoted_paths} -type f -exec {REMOTE_HASH_CMD} {{}} \\; 2>/dev/null"
+        "S=; sudo -n true 2>/dev/null && S='sudo -n'; echo __FIM_OK__; "
+        f"LC_ALL=C nice -n 10 $S find {quoted_paths} -type f -exec {REMOTE_HASH_CMD} {{}} + 2>/dev/null"
     )
-    result = subprocess.run(
-        ["ssh", remote, remote_cmd],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    try:
+        result = subprocess.run(
+            ["ssh", *SSH_OPTS, remote, remote_cmd],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise SinConexion("el vulnbox tardó más de 120s en responder") from e
+    if result.returncode == 255 or "__FIM_OK__" not in result.stdout:
+        raise SinConexion(result.stderr.strip() or f"ssh terminó con código {result.returncode}")
     files: dict[str, str] = {}
     for line in result.stdout.splitlines():
         # formato de sha256sum: "<hash>  <ruta>"
@@ -65,7 +83,12 @@ def remote_snapshot(remote: str, paths: list[str]) -> dict[str, str]:
 
 
 def cmd_baseline(args):
-    data = remote_snapshot(args.remote, args.paths)
+    try:
+        data = remote_snapshot(args.remote, args.paths)
+    except SinConexion as e:
+        sys.exit(f"[!] No se pudo conectar a {args.remote}: {e}")
+    if not data:
+        sys.exit(f"[!] No se encontró ningún archivo en {args.paths}: ¿rutas correctas?")
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump({"remote": args.remote, "paths": args.paths, "files": data}, f, indent=2)
     print(f"[+] Baseline guardado en {args.out} ({len(data)} archivos, vía {args.remote})")
@@ -91,7 +114,10 @@ def diff_once(baseline_path: str) -> list[str]:
 
 
 def cmd_check(args):
-    alerts = diff_once(args.baseline)
+    try:
+        alerts = diff_once(args.baseline)
+    except SinConexion as e:
+        sys.exit(f"[!] No se pudo revisar (esto NO significa que haya cambios): {e}")
     if not alerts:
         print("[*] Sin cambios respecto al baseline.")
     for a in alerts:
@@ -107,22 +133,37 @@ def cmd_watch(args):
             bus = AlertBus(f.read().strip())
 
     print(f"[*] FIM vigilando cada {args.interval}s contra {args.baseline} (Ctrl+C para salir)")
+    print("[*] Cada cambio se avisa UNA vez; si se revierte también se avisa.")
+
+    def avisar(msg: str):
+        print(f"{time.strftime('%H:%M:%S')} {msg}")
+        if bus:
+            bus.send(msg[:200])
+
+    ya_avisados: set[str] = set()
+    caido = False
     while True:
         try:
             alerts = diff_once(args.baseline)
-        except Exception as e:  # noqa: BLE001
-            print(f"{time.strftime('%H:%M:%S')} (no se pudo chequear: {e})")
+        except SinConexion as e:
+            if not caido:
+                avisar(f"⚠️  FIM sin conexión al vulnbox (no se puede vigilar): {e}")
+                caido = True
             time.sleep(args.interval)
             continue
+        if caido:
+            avisar("✅ FIM volvió a conectar con el vulnbox")
+            caido = False
 
-        ts = time.strftime("%H:%M:%S")
-        for a in alerts:
-            msg = f"FIM {a}"
-            print(f"{ts} ⚠️  {msg}")
-            if bus:
-                bus.send(msg[:200])
-        if not alerts:
-            print(f"{ts} (sin cambios)")
+        actuales = set(alerts)
+        for a in sorted(actuales - ya_avisados):
+            avisar(f"🚨 FIM {a}")
+        for a in sorted(ya_avisados - actuales):
+            avisar(f"✅ FIM volvió a como estaba en el baseline: {a}")
+        if not (actuales ^ ya_avisados):
+            pendientes = f", {len(actuales)} cambio(s) ya avisado(s)" if actuales else ""
+            print(f"{time.strftime('%H:%M:%S')} · sin novedad nueva{pendientes}")
+        ya_avisados = actuales
         time.sleep(args.interval)
 
 
@@ -147,6 +188,7 @@ def main():
     p_watch.set_defaults(func=cmd_watch)
 
     args = parser.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)
     args.func(args)
 
 

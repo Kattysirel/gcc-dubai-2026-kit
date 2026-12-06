@@ -46,6 +46,7 @@ import binascii
 import gzip
 import re
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -114,10 +115,15 @@ class Rotador:
         self.cab = b""
         self.archivo = None
         self.desde = 0.0
+        self.ultimo_flush = 0.0
         carpeta.mkdir(parents=True, exist_ok=True)
 
     def cabecera(self, cab: bytes):
         self.cab = cab
+
+    def bajar(self):
+        if self.archivo:
+            self.archivo.flush()
 
     def registro(self, datos: bytes):
         ahora = time.time()
@@ -129,6 +135,11 @@ class Rotador:
             self.archivo.write(self.cab)
             self.desde = ahora
         self.archivo.write(datos)
+        # bajar a disco cada segundo: si el programa se cierra de golpe no se pierde la
+        # captura, y el archivo actual se puede abrir en Wireshark mientras se graba
+        if ahora - self.ultimo_flush >= 1:
+            self.archivo.flush()
+            self.ultimo_flush = ahora
 
 
 # ======================================================================================
@@ -521,7 +532,7 @@ class FlagWatch:
 
 
 # ======================================================================================
-def fuentes(args):
+def fuentes(args, avisar=print):
     """Genera (linktype, iterador de (ts, datos)) según de dónde venga el tráfico."""
     if args.pcap:
         for ruta in args.pcap:
@@ -537,18 +548,36 @@ def fuentes(args):
     filtro = f"tcp and not port 22 {args.filtro}".strip()
     tcpdump = f"tcpdump -i {shlex.quote(args.iface)} -U -s 0 -w - {shlex.quote(filtro)}"
     if args.ssh:
-        cmd = ["ssh", "-o", "ServerAliveInterval=10", "-o", "BatchMode=yes", args.ssh,
-               f"sudo -n {tcpdump}"]
+        cmd = ["ssh", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
+               "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", args.ssh,
+               f"sudo -n nice -n 10 {tcpdump}"]
     else:
         cmd = ["sh", "-c", tcpdump]
     print(f"[*] Capturando: {' '.join(cmd)}")
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
-    try:
-        lector = LectorPcap(proc.stdout, espejo)
-    except (EOFError, ValueError):
-        sys.exit("[!] tcpdump no arrancó (¿existe en el vulnbox? ¿sudo sin contraseña? ¿--iface bien?)")
-    yield lector.linktype, iter(lector)
-    proc.terminate()
+    primera = True
+    while True:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+        try:
+            lector = LectorPcap(proc.stdout, espejo)
+        except (EOFError, ValueError):
+            proc.wait()
+            if primera:
+                sys.exit("[!] tcpdump no arrancó (¿existe en el vulnbox? ¿sudo sin contraseña? ¿--iface bien?)")
+            time.sleep(5)  # sigue caído: reintentar sin repetir el aviso
+            continue
+        if not primera:
+            avisar("✅ flagwatch volvió a capturar tráfico")
+        primera = False
+        try:
+            yield lector.linktype, iter(lector)
+        finally:
+            if espejo:
+                espejo.bajar()
+        proc.terminate()
+        proc.wait()
+        # la captura se cortó (SSH caído, vulnbox reiniciado...): NO quedarse ciego en silencio
+        avisar("⚠️  flagwatch dejó de recibir tráfico (se cortó la captura); reintentando cada 5s")
+        time.sleep(5)
 
 
 def main():
@@ -582,11 +611,19 @@ def main():
         bus = AlertBus(Path(args.alert_secret).read_text(encoding="utf-8").strip())
 
     fw = FlagWatch(args, bus)
+    # un `kill` (SIGTERM) se trata como Ctrl+C: así se guarda lo capturado y el resumen
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+
+    def fw_avisar(msg: str):
+        print(f"{time.strftime('%H:%M:%S')} {msg}")
+        if bus:
+            bus.send(msg[:200])
+
     print(f"[*] flagwatch — formato de flag: {args.regex} · solo observa, no bloquea nada")
     if fw.puertos_servicio:
         print(f"[*] Puertos de servicios: {sorted(fw.puertos_servicio)}")
     try:
-        for linktype, paquetes in fuentes(args):
+        for linktype, paquetes in fuentes(args, fw_avisar):
             for ts, datos in paquetes:
                 pkt = decodificar(linktype, datos)
                 if pkt:

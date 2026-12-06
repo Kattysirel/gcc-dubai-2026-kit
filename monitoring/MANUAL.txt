@@ -1,0 +1,123 @@
+========================================================================
+  MANUAL DE USO - MONITOREO (maquina 4: Monitoreo / Analisis)
+  GCC Cybersecurity Dubai 2026 - Attack/Defense CTF
+========================================================================
+
+Reemplaza "usuario@vulnbox" por el usuario e IP reales, y las rutas/puertos
+por los que de el jurado.
+
+
+QUE ES ESTO
+------------------------------------------------------------------------
+Herramientas que SOLO MIRAN Y AVISAN. Ninguna bloquea, filtra, reinicia ni
+borra nada. Todas mandan sus avisos por una red interna del equipo (el "bus")
+y tu los ves juntos en un tablero. Tu trabajo: ver si algo cae, ver si alguien
+ya entro, y avisar al equipo.
+
+
+1. UNA VEZ, ANTES DEL JUEGO
+------------------------------------------------------------------------
+a) Frase secreta del equipo (la MISMA en las 5 laptops):
+     cp monitoring/secret.example.txt monitoring/secret.txt
+   Edita secret.txt, pon una frase cualquiera y pasala a las otras 4 en persona.
+
+b) Entrar al vulnbox sin contrasena (todo entra por SSH con llave). Prueba:
+     ssh usuario@vulnbox
+   Si pide contrasena:  ssh-copy-id usuario@vulnbox
+
+
+2. CUANDO EL JURADO PUBLIQUE LOS DATOS
+------------------------------------------------------------------------
+a) Servicios (para SLA):
+     cp monitoring/services.example.yaml monitoring/services.yaml
+   Llenalo con los 5 servicios reales (nombre, puerto, como se prueban).
+
+b) Scoreboard:
+     cp monitoring/scoreboard.example.yaml monitoring/scoreboard.yaml
+   Pon la URL del scoreboard oficial. El formato de flag lo usaras en flagwatch.
+
+
+3. AL RECIBIR EL VULNBOX (ventana de las 11:00-13:00)
+------------------------------------------------------------------------
+Autoescaneo (que ve y explota un rival primero). Apenas lo tengas y tras cada
+parche grande:
+     python3 selfscan/selfscan.py usuario@vulnbox
+   Abre el reporte.html que indica al final. ATIENDE PRIMERO LOS ROJOS antes de
+   las 13:00. El GRIS es lo que no pudo revisar por falta de permiso; si puedes,
+   corre con un usuario con "sudo" sin contrasena.
+
+Planta las trampas (archivos senuelo: si alguien los abre, es que entro):
+     python3 monitoring/trampas.py plantar --ssh usuario@vulnbox
+   Avisa al equipo: NADIE abre esos archivos ni los copia en un backup.
+   Ver la lista:  python3 monitoring/trampas.py lista
+
+
+4. DURANTE EL JUEGO - QUE DEJAR CORRIENDO
+------------------------------------------------------------------------
+Cada uno en su propia terminal. Todos llevan --alert-secret para que sus avisos
+lleguen al tablero. Son muchos; si no alcanzan las terminales, los
+IMPRESCINDIBLES son 1, 2, 3, 6-FIM y el tablero.
+
+1) TABLERO (abrelo primero y dejalo abierto). Luego ve a http://127.0.0.1:8080
+   python3 monitoring/dashboard.py --secret-file monitoring/secret.txt
+
+2) SLA (estan vivos nuestros servicios?)
+   python3 monitoring/sla_monitor.py --config monitoring/services.yaml --alert-secret monitoring/secret.txt
+
+3) SCOREBOARD (que dice el jurado)
+   python3 monitoring/scoreboard_monitor.py --config monitoring/scoreboard.yaml --alert-secret monitoring/secret.txt
+
+4) FLAGS QUE SALEN + captura de ataques (pon el formato de flag en --regex y
+   los puertos reales):
+   python3 traffic/flagwatch.py --ssh usuario@vulnbox --puertos 8080 2121 5000 --alert-secret monitoring/secret.txt
+
+5) INTEGRIDAD DE ARCHIVOS (FIM). --rutas = codigo de servicios,
+   --datos = carpetas que cambian cada ronda:
+   python3 monitoring/fim.py --ssh usuario@vulnbox --rutas /srv/servicios --datos /srv/datos --trampas monitoring/trampas.json --alert-secret monitoring/secret.txt
+
+6) PROCESOS, RED, DOCKER, RECURSOS, LOGS y TRAMPAS (una terminal cada uno):
+   python3 monitoring/procwatch.py   --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/netwatch.py    --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/dockerwatch.py --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/recursowatch.py --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/log_analyzer.py --docker todos --remote usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/trampas.py vigilar --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+
+7) HEARTBEAT (vigila que los vigias sigan vivos):
+   python3 monitoring/latidos.py --secret-file monitoring/secret.txt --esperados fim procwatch netwatch dockerwatch recursowatch trampas sla scoreboard logs flagwatch
+
+
+5. CUANDO DEFENSA PARCHA (tu verificacion)
+------------------------------------------------------------------------
+1. Defensa reemplaza el archivo SIN reiniciar.
+2. Verificas en el tablero: (a) el servicio sigue OK (SLA) y (b) el FIM no
+   muestra nada cambiado aparte de lo que Defensa toco a proposito.
+3. Si esta limpio, rehaces la foto del FIM para que ese cambio deje de alertar:
+   python3 monitoring/fim.py --ssh usuario@vulnbox --rutas /srv/servicios --datos /srv/datos --nueva-baseline
+4. Si el FIM muestra algo que NADIE toco a proposito: hay un intruso. NO borres
+   nada todavia (ese archivo dice como entraron), avisa a todo el equipo.
+
+
+6. LEER LAS ALERTAS (en el tablero o en la terminal)
+------------------------------------------------------------------------
+  ROJO     = urgente (servicio caido, nos exploitaron, abrieron una trampa,
+             flags perdidas). SUENA.
+  AMARILLO = revisar.
+  VERDE    = algo se recupero.
+
+Los ataques capturados quedan en:  traffic/ataques_capturados/INDICE.md
+Es la lista de exploits que nos hicieron, lista para que ATAQUE (maquina 3) los
+reuse contra los rivales. Tu solo se los pasas; el reenvio es tarea de ellos.
+
+Mandar un aviso a mano a todo el equipo:
+   python3 monitoring/alerts.py send "revisen el servicio 3, se ve raro" --secret-file monitoring/secret.txt
+
+
+7. REGLAS QUE NO SE ROMPEN
+------------------------------------------------------------------------
+- Nada de firewall (ni iptables, ni ufw, ni cortar trafico). Solo se observa.
+- No matar procesos, no reiniciar contenedores, no borrar ni restaurar
+  archivos: eso lo decide Defensa, con la evidencia en mano.
+- No abrir los archivos de "trampas.py lista".
+- No interferir con el monitoreo del organizador.
+========================================================================

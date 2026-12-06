@@ -33,6 +33,14 @@ class Remoto:
         out = r.stdout if binario else r.stdout.decode("utf-8", "replace")
         return r.returncode, out, r.stderr.decode("utf-8", "replace")
 
+    def flujo(self, comando: str) -> subprocess.Popen:
+        """Comando que no termina (p.ej. `docker events`): devuelve el proceso para leer
+        su salida línea por línea. Usa la misma conexión multiplexada."""
+        envuelto = f"LC_ALL=C nice -n 10 {self.sudo}sh -c {shlex.quote(comando)}"
+        argv = self.base + [envuelto] if self.destino else ["sh", "-c", envuelto]
+        return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, text=True, errors="replace", bufsize=1)
+
     def preparar(self, aviso_sin_sudo: str = "algunos datos de otros usuarios no se verán"):
         rc, out, err = self.correr("echo ok")
         if rc != 0 or "ok" not in out:

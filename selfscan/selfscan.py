@@ -33,107 +33,16 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
-KIT_DIR = Path(__file__).resolve().parent.parent
-TIMEOUT_COMANDO = 60  # segundos por comando remoto
-
-# --------------------------------------------------------------------------------------
-# Niveles del semáforo
-# --------------------------------------------------------------------------------------
-ROJO, AMARILLO, VERDE, GRIS = "ROJO", "AMARILLO", "VERDE", "GRIS"
-ORDEN_NIVEL = {ROJO: 0, AMARILLO: 1, GRIS: 2, VERDE: 3}
-ICONO = {ROJO: "🔴", AMARILLO: "🟡", VERDE: "🟢", GRIS: "⚪"}
-ANSI = {ROJO: "\033[1;31m", AMARILLO: "\033[1;33m", VERDE: "\033[1;32m", GRIS: "\033[1;37m"}
-ANSI_RESET = "\033[0m"
-
-
-@dataclass
-class Hallazgo:
-    id: str                 # p.ej. RED-01
-    nivel: str              # ROJO / AMARILLO / VERDE / GRIS
-    titulo: str             # una línea, lo que se ve en la terminal
-    detalle: str = ""       # explicación corta en lenguaje simple
-    evidencia: list[str] = field(default_factory=list)  # líneas literales (copiar/pegar)
-    como_verlo: str = ""    # comando para verlo uno mismo en el vulnbox
-    que_hacer: str = ""     # qué parchar/revisar (nunca firewall)
-
-
-# --------------------------------------------------------------------------------------
-# Ejecución de comandos en el vulnbox (por SSH) o en esta máquina (--local)
-# --------------------------------------------------------------------------------------
-class Ejecutor:
-    """Corre comandos de solo lectura en el objetivo, con baja prioridad y tiempo límite.
-
-    Por SSH usa UNA sola conexión multiplexada (ControlMaster) para todos los comandos.
-    Si el usuario tiene `sudo` sin contraseña, lo usa; si no, corre sin root y los checks
-    que lo necesitan salen en gris.
-    """
-
-    def __init__(self, destino: str | None, dir_crudo: Path):
-        self.destino = destino  # None = local
-        self.dir_crudo = dir_crudo
-        self.sudo = ""
-        self._tmp = None
-        self._ssh_base: list[str] = []
-        if destino:
-            self._tmp = tempfile.mkdtemp(prefix="selfscan-")
-            self._ssh_base = [
-                "ssh",
-                "-o", "BatchMode=yes",          # nunca se queda esperando una contraseña
-                "-o", "ConnectTimeout=10",
-                "-o", "ServerAliveInterval=10",
-                "-o", "ControlMaster=auto",
-                "-o", f"ControlPath={self._tmp}/cm-%C",
-                "-o", "ControlPersist=120",
-                destino,
-            ]
-
-    def conectar(self) -> tuple[bool, str]:
-        rc, out, err = self._ejecutar("echo selfscan-ok")
-        if rc != 0 or "selfscan-ok" not in out:
-            return False, (err or out).strip()
-        rc, _, _ = self._ejecutar("sudo -n true")
-        if rc == 0:
-            self.sudo = "sudo -n "
-        return True, ""
-
-    @property
-    def tiene_root(self) -> bool:
-        if self.sudo:
-            return True
-        rc, out, _ = self._ejecutar("id -u")
-        return rc == 0 and out.strip() == "0"
-
-    def correr(self, nombre: str, comando: str, root: bool = True) -> tuple[int, str, str]:
-        """Corre `comando` (shell POSIX) y guarda la salida cruda en crudo/<nombre>.txt."""
-        envuelto = f"LC_ALL=C nice -n 19 {self.sudo if root else ''}sh -c {shlex.quote(comando)}"
-        rc, out, err = self._ejecutar(envuelto)
-        crudo = self.dir_crudo / f"{nombre}.txt"
-        crudo.write_text(
-            f"# comando: {comando}\n# rc: {rc}\n{out}"
-            + (f"\n# stderr:\n{err}" if err.strip() else ""),
-            encoding="utf-8",
-        )
-        return rc, out, err
-
-    def _ejecutar(self, comando: str) -> tuple[int, str, str]:
-        argv = self._ssh_base + [comando] if self.destino else ["sh", "-c", comando]
-        try:
-            r = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT_COMANDO,
-                               errors="replace")
-            return r.returncode, r.stdout, r.stderr
-        except subprocess.TimeoutExpired:
-            return 124, "", f"tiempo agotado ({TIMEOUT_COMANDO}s)"
-
-    def cerrar(self):
-        if self.destino and self._tmp:
-            subprocess.run(self._ssh_base[:-1] + ["-O", "exit", self.destino],
-                           capture_output=True, timeout=10)
-            shutil.rmtree(self._tmp, ignore_errors=True)
+from checks_binarios import check_bin  # noqa: E402
+from checks_codigo import carpetas_codigo, check_cod  # noqa: E402
+from checks_docker import CHECKS_DOC  # noqa: E402
+from checks_sistema import CHECKS_CTA, CHECKS_PER, CHECKS_REC  # noqa: E402
+from nucleo import (ANSI, ANSI_RESET, AMARILLO, GRIS, ICONO, KIT_DIR, ORDEN_NIVEL, ROJO,  # noqa: E402
+                    VERDE, Ejecutor, Hallazgo)
 
 
 # --------------------------------------------------------------------------------------
@@ -517,6 +426,55 @@ def escribir_html(ruta: Path, hallazgos: list[Hallazgo], meta: dict):
 
 
 # --------------------------------------------------------------------------------------
+GRUPOS = ["RED", "CTA", "PER", "DOC", "REC", "COD", "BIN"]
+
+
+def check_red_04(ej: Ejecutor, puertos_servicios: set[int]) -> list[Hallazgo]:
+    """RED-04 (solo con --externo): qué ve un rival desde afuera, con un nmap suave."""
+    if not ej.destino:
+        return [Hallazgo("RED-04", GRIS, "--externo no aplica con --local")]
+    if not shutil.which("nmap"):
+        return [Hallazgo("RED-04", GRIS, "nmap no está instalado en esta laptop")]
+    ip = ej.destino.rsplit("@", 1)[-1]
+    try:
+        r = subprocess.run(["nmap", "-Pn", "-sT", "-T3", "--top-ports", "1000", "--open", "-oG", "-", ip],
+                           capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return [Hallazgo("RED-04", GRIS, "nmap tardó demasiado")]
+    (ej.dir_crudo / "red_nmap_externo.txt").write_text(r.stdout, encoding="utf-8")
+    abiertos = [int(m.group(1)) for m in re.finditer(r"(\d+)/open/tcp", r.stdout)]
+    hs = []
+    for pto in abiertos:
+        if pto in PUERTOS_SENSIBLES:
+            hs.append(Hallazgo("RED-04", ROJO, f"Desde afuera se ve {PUERTOS_SENSIBLES[pto]} en tcp/{pto}",
+                               como_verlo=f"nmap -Pn -p {pto} {ip}", que_hacer="Ver RED-01/RED-02. No usar firewall."))
+        elif pto != 22 and pto not in puertos_servicios:
+            hs.append(Hallazgo("RED-04", AMARILLO, f"Desde afuera se ve tcp/{pto}, que no es un servicio conocido",
+                               como_verlo=f"nmap -Pn -sV -p {pto} {ip}"))
+    if not hs:
+        hs.append(Hallazgo("RED-04", VERDE, f"Desde afuera solo se ven puertos esperados: {abiertos}"))
+    return hs
+
+
+def guardar_baseline(ej: Ejecutor, carpeta: Path, extra: list[str]):
+    """Foto inicial para comparar después: lo que recolectaron los checks + hashes del código."""
+    carpeta.mkdir(exist_ok=True)
+    escuchas, _ = obtener_escuchas(ej) if hasattr(ej, "_escuchas") else (None, "")
+    datos = dict(ej.datos)
+    if escuchas:
+        datos["puertos"] = [asdict(e) for e in escuchas]
+    dirs = carpetas_codigo(ej, extra) if hasattr(ej, "_carpetas") else []
+    if dirs:
+        cmd = ("find " + " ".join(shlex.quote(d) for d in dirs) + " \\( -type d \\( -name node_modules -o -name .git "
+               "-o -name __pycache__ -o -name venv -o -name .venv \\) -prune \\) -o \\( -type f -size -5M"
+               + ej.find_sin_senuelos() + " -exec sha256sum {} + \\) 2>/dev/null")
+        rc, out, _ = ej.correr("baseline_hashes", cmd, timeout=300)
+        datos["hashes_codigo"] = {l[66:]: l[:64] for l in out.splitlines() if len(l) > 66}
+    for nombre, valor in datos.items():
+        (carpeta / f"{nombre}.json").write_text(json.dumps(valor, indent=1, ensure_ascii=False, default=str),
+                                                encoding="utf-8")
+
+
 def main():
     p = argparse.ArgumentParser(description="Autoescaneo de solo lectura de nuestro vulnbox.")
     p.add_argument("destino", nargs="?", help="usuario@ip-vulnbox (por SSH)")
@@ -527,6 +485,11 @@ def main():
                    help="services.yaml del que sacar los puertos de los servicios")
     p.add_argument("--salida", default=str(KIT_DIR / "selfscan" / "resultados"),
                    help="carpeta donde se guardan los resultados")
+    p.add_argument("--code", nargs="*", default=[], help="carpetas de código de los servicios (además de las detectadas)")
+    p.add_argument("--grupos", nargs="*", default=GRUPOS, choices=GRUPOS, help="solo estos grupos")
+    p.add_argument("--externo", action="store_true",
+                   help="además, nmap suave desde esta laptop contra NUESTRA IP (apagado por defecto)")
+    p.add_argument("--sin-baseline", action="store_true", help="no guardar baseline/ (hashes del código, etc.)")
     p.add_argument("--sin-color", action="store_true")
     args = p.parse_args()
 
@@ -541,6 +504,12 @@ def main():
     puertos_servicios = set(args.puertos_servicios) | leer_puertos_de_services_yaml(Path(args.services))
 
     ej = Ejecutor(None if args.local else args.destino, carpeta / "crudo")
+    try:  # los señuelos de trampas.py nunca se leen (dispararían la alarma)
+        sys.path.insert(0, str(KIT_DIR / "monitoring"))
+        from trampas import rutas_senuelo
+        ej.excluir = rutas_senuelo(KIT_DIR / "monitoring" / "trampas.json")
+    except (OSError, ValueError, ImportError):
+        pass
     print(f"[*] Autoescaneo de {objetivo} (solo lectura) → {carpeta}")
     ok, error = ej.conectar()
     if not ok:
@@ -556,9 +525,25 @@ def main():
 
     hallazgos: list[Hallazgo] = []
     try:
-        hallazgos += check_red_01(ej, puertos_servicios)
-        hallazgos += check_red_02(ej, puertos_servicios)
-        hallazgos += check_red_03(ej)
+        tabla = {
+            "RED": [lambda e: check_red_01(e, puertos_servicios), lambda e: check_red_02(e, puertos_servicios),
+                    check_red_03] + ([lambda e: check_red_04(e, puertos_servicios)] if args.externo else []),
+            "CTA": CHECKS_CTA, "PER": CHECKS_PER, "DOC": CHECKS_DOC, "REC": CHECKS_REC,
+            "COD": [lambda e: check_cod(e, args.code)],
+            "BIN": [lambda e: check_bin(e, args.code, carpeta)],
+        }
+        for grupo in GRUPOS:
+            if grupo not in args.grupos:
+                continue
+            checks = tabla[grupo]
+            print(f"[*] Revisando {grupo}...")
+            for check in checks:
+                try:
+                    hallazgos += check(ej)
+                except Exception as e:  # un check roto no tumba el escaneo entero
+                    hallazgos.append(Hallazgo(grupo, GRIS, f"{check.__name__} falló: {type(e).__name__}: {e}"))
+        if not args.sin_baseline:
+            guardar_baseline(ej, carpeta / "baseline", args.code)
     finally:
         ej.cerrar()
 

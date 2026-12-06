@@ -291,6 +291,11 @@ class FlagWatch:
         self.salidas_recientes: dict[int, deque] = defaultdict(deque)
         self.farmeo_alertado: dict[int, float] = {}
         self.evidencia = Path(args.evidencia)
+        # Índice central de ataques capturados: un exploit DISTINTO (por huella) = una entrada,
+        # para que Ataque lea una lista limpia y no una carpeta por ronda. Ver _registrar_ataque.
+        self.ataques_dir = Path(args.ataques)
+        self.indice: dict[str, dict] = {}
+        self._cargar_indice()
         self.ultima_limpieza = 0.0
         self.stats = defaultdict(int)
         self.umbral_farmeo = args.umbral_farmeo
@@ -532,14 +537,69 @@ class FlagWatch:
             except ValueError:
                 pass
 
+    def _cargar_indice(self):
+        ruta = self.ataques_dir / "indice.json"
+        try:
+            self.indice = {a["huella"]: a for a in json.loads(ruta.read_text(encoding="utf-8"))}
+        except (OSError, ValueError, KeyError, TypeError):
+            self.indice = {}
+
+    def _registrar_ataque(self, con: Conexion, h: str, carpeta: Path | None) -> bool:
+        """Mantiene el índice central deduplicado por huella. Devuelve True si esta huella es
+        NUEVA (y por tanto conviene volcar la conversación completa)."""
+        ahora = con.ultimo
+        rec = self.indice.get(h)
+        nueva = rec is None
+        if nueva:
+            rec = {"huella": h, "servicio": self.servicio(con.servidor[1]), "puerto": con.servidor[1],
+                   "veces": 0, "primera": ahora, "ultima": ahora, "ips": [], "flags_total": 0,
+                   "trampa": False, "ejemplo": None, "replay": None}
+            self.indice[h] = rec
+        rec["veces"] += 1
+        rec["ultima"] = ahora
+        rec["flags_total"] += len(con.flags_out)
+        rec["trampa"] = rec["trampa"] or bool(con.canarios)
+        if con.cliente[0] not in rec["ips"]:
+            rec["ips"].append(con.cliente[0])
+        if carpeta is not None and rec["ejemplo"] is None:  # guardamos la 1ª captura como ejemplo
+            rec["ejemplo"] = str(carpeta / "conversacion.txt")
+            rec["replay"] = str(carpeta / "replay.py")
+        self._escribir_indice()
+        return nueva
+
+    def _escribir_indice(self):
+        self.ataques_dir.mkdir(parents=True, exist_ok=True)
+        orden = sorted(self.indice.values(), key=lambda r: (-r["veces"], r["huella"]))
+        (self.ataques_dir / "indice.json").write_text(
+            json.dumps(orden, indent=1, ensure_ascii=False), encoding="utf-8")
+        md = ["# Ataques capturados contra nuestro vulnbox",
+              "", "Un exploit distinto (por huella) = una fila. Cada `replay.py` reenvía la petición "
+              "del atacante al host que se le pase: `python3 replay.py IP_RIVAL PUERTO`.",
+              "Para Ataque: estos exploits ya funcionaron contra nosotros y sirven contra los 19 rivales.",
+              "", "| Veces | Servicio | Huella | Flags | Trampa | IPs atacantes | replay |",
+              "|---|---|---|---|---|---|---|"]
+        for r in orden:
+            md.append(f"| {r['veces']} | {r['servicio']} | `{r['huella']}` | {r['flags_total']} | "
+                      f"{'sí' if r['trampa'] else '-'} | {', '.join(r['ips'][:6])} | "
+                      f"{r['replay'] or '(sin ejemplo)'} |")
+        (self.ataques_dir / "INDICE.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+
     def _guardar_evidencia(self, con: Conexion):
         puerto = con.servidor[1]
+        h = huella(puerto, bytes(con.c2s.datos))
+        # Dedup: solo volcamos la conversación completa la PRIMERA vez que vemos esta huella
+        # (o si salió un valor trampa: cada exfil es evidencia aparte). Las repeticiones solo
+        # suman en el índice, para no llenar el disco con una carpeta por ronda.
+        volcar = h not in self.indice or bool(con.canarios)
+        if not volcar:
+            self._registrar_ataque(con, h, None)
+            return
         carpeta = self.evidencia / (time.strftime("%Y%m%d_%H%M%S", time.localtime(con.inicio))
                                     + f"_{puerto}_{con.cliente[1]}")
         carpeta.mkdir(parents=True, exist_ok=True)
         lineas = [f"# {self.servicio(puerto)} — {con.cliente[0]}:{con.cliente[1]} -> "
                   f"{con.servidor[0]}:{puerto}",
-                  f"# huella: {huella(puerto, bytes(con.c2s.datos))}",
+                  f"# huella: {h}",
                   f"# flags que salieron: {', '.join(con.flags_out)}",
                   f"# valores trampa: {', '.join(v.decode() for v in con.canarios) or '-'}", ""]
         for quien, datos in con.trozos:
@@ -574,7 +634,9 @@ class FlagWatch:
             "except socket.timeout:\n"
             "    pass\n"
             "print(datos.decode('utf-8', 'backslashreplace'))\n", encoding="utf-8")
+        self._registrar_ataque(con, h, carpeta)
         print(f"           evidencia: {carpeta}/conversacion.txt  (y replay.py)")
+        print(f"           índice para Ataque: {self.ataques_dir}/INDICE.md")
 
     def terminar(self):
         for k in list(self.conexiones):
@@ -649,6 +711,8 @@ def main():
     p.add_argument("--trampas", default=str(KIT / "monitoring" / "trampas.json"),
                    help="valores de monitoring/trampas.py a reconocer")
     p.add_argument("--evidencia", default=str(KIT / "traffic" / "flagout"))
+    p.add_argument("--ataques", default=str(KIT / "traffic" / "ataques_capturados"),
+                   help="índice deduplicado de exploits capturados (para que Ataque los reuse)")
     p.add_argument("--guardar", default=str(KIT / "traffic" / "captures"),
                    help="carpeta para guardar copia del tráfico en vivo ('' = no guardar)")
     p.add_argument("--rotar-min", type=int, default=5)

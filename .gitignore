@@ -19,6 +19,7 @@ sla_log.jsonl
 monitoring/scoreboard.yaml
 scoreboard_log.jsonl
 traffic/flagout/
+traffic/ataques_capturados/
 traffic/huellas_checker.txt
 monitoring/procs_baseline.json
 monitoring/procs_normales.txt

@@ -34,3 +34,7 @@ monitoring/docker_baseline.json
 monitoring/docker_normales.txt
 monitoring/trampas.json
 monitoring/alertas_log.jsonl
+
+# Defensa: datos reales del juego (respaldos, parches, claves) y config real
+defensa/datos/
+defensa/defensa.yaml

@@ -1,0 +1,52 @@
+# Config de la DEFENSA. Copiar a defensa/defensa.yaml (no se sube al repo) y llenar el día
+# del juego. Rutas relativas = relativas a la carpeta defensa/.
+
+# Cómo entramos al vulnbox. Tiene que entrar SIN contraseña (llave): si nos dan contraseña,
+# primero:  ssh-copy-id usuario@ip   y luego todo lo demás.
+vulnbox: root@10.60.1.2
+
+# Reusa lo del monitoreo: los checkers caseros (services.yaml) y el bus de alertas.
+services_yaml: ../monitoring/services.yaml
+alert_secret: ../monitoring/secret.txt
+
+# Cualquier llave, cuenta o proceso que contenga alguno de estos textos es del ORGANIZADOR
+# y la defensa no lo toca nunca. Llenar con lo que diga el briefing.
+organizador: ["checker", "jury", "organizer"]
+
+# Copias de archivos extra en el respaldo completo (docker-compose, units de systemd...).
+extra: []
+
+# guardian.py: archivos de acceso que devuelve a su versión buena si alguien los cambia.
+# Por defecto: authorized_keys, crontabs, sudoers, ld.so.preload, passwd/shadow/group.
+# guardian:
+#   archivos: ["/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys", "/etc/cron.d/*"]
+#   cada: 10
+
+# --- Los 5 servicios ---
+# nombre:      el MISMO nombre que en monitoring/services.yaml (así el parche se prueba con
+#              ese checker).
+# ruta:        carpeta del código en el vulnbox (o dentro del contenedor, si hay `contenedor`).
+# contenedor:  si el código vive DENTRO de un contenedor sin carpeta montada. Si la carpeta
+#              está montada desde el host, NO poner contenedor y usar la ruta del host.
+# recarga:     cómo hacer que el servicio tome un cambio SIN reiniciarlo:
+#                ninguna         -> PHP, CGI, xinetd/socat (un proceso nuevo por conexión):
+#                                   el archivo nuevo se usa en la siguiente conexión.
+#                hup:PATRON      -> manda SIGHUP al proceso maestro que coincida con PATRON
+#                                   (gunicorn, uwsgi, nginx, php-fpm: recargan sin cortar).
+#                comando:CMD     -> un comando propio de recarga suave.
+#                reinicio:CMD    -> ÚLTIMO recurso. Pide confirmación y avisa que puede costar
+#                                   una ronda. Ej: "reinicio:docker restart svc_web".
+# bd:          base de datos para el respaldo en caliente (opcional):
+#                {tipo: sqlite, ruta: /srv/app/db.sqlite3}
+#                {tipo: mysql, usuario: root, clave: x, base: app}
+#                {tipo: postgres, usuario: postgres, base: app}
+#              Con `contenedor` dentro de bd, el volcado se hace con docker exec.
+servicios:
+  - nombre: servicio_1
+    ruta: /srv/servicio_1
+    recarga: ninguna
+  - nombre: servicio_2
+    ruta: /srv/servicio_2/app
+    contenedor: servicio_2_web_1
+    recarga: hup:gunicorn
+    bd: {tipo: sqlite, ruta: /app/data/db.sqlite3, contenedor: servicio_2_web_1}

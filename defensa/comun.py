@@ -191,8 +191,23 @@ def expandir(vb: Vulnbox, patrones: list[str]) -> list[str]:
 
 
 def capturar(vb: Vulnbox, patrones: list[str]) -> dict[str, bytes | None]:
-    """Contenido actual de cada archivo (None = no existe). Un solo viaje por archivo."""
-    return {r: vb.leer(r) if vb.existe(r) else None for r in expandir(vb, patrones)}
+    """Contenido actual de cada archivo (None = no existe), en UN solo viaje por SSH."""
+    import base64
+    rutas = expandir(vb, patrones)
+    if not rutas:
+        return {}
+    cmd = "for f in " + " ".join(q(r) for r in rutas) + \
+          "; do if [ -f \"$f\" ]; then echo \"@@ $f\"; base64 \"$f\" | tr -d '\\n'; echo; " \
+          "else echo \"@- $f\"; fi; done"
+    rc, out, err = vb.correr(cmd, timeout=60)
+    if rc != 0 and "@" not in out:
+        raise RuntimeError(f"no pude leer los archivos: {err.strip()[:200]}")
+    foto: dict[str, bytes | None] = {r: None for r in rutas}
+    lineas = out.splitlines()
+    for i, l in enumerate(lineas):
+        if l.startswith("@@ "):
+            foto[l[3:]] = base64.b64decode(lineas[i + 1]) if i + 1 < len(lineas) else b""
+    return foto
 
 
 def guardar_foto(carpeta: Path, foto: dict[str, bytes | None]) -> Path:

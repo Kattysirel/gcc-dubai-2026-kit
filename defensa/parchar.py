@@ -19,6 +19,8 @@ El checker es el del monitoreo: el mismo `name` en monitoring/services.yaml (typ
 un checker de monitoring/checkers/ es lo mejor: guarda y relee como el jurado).
 
 Subcomandos:
+  editar SERVICIO RUTA [--nota N]   LO MÁS FÁCIL: baja el archivo, abre el editor y al cerrar
+                                    lo aplica con todo el flujo seguro
   traer SERVICIO RUTA [RUTA...]     baja archivos a defensa/datos/trabajo/<servicio>/ para editarlos
   aplicar SERVICIO RUTA=LOCAL [...] aplica uno o varios archivos como UN parche (todo o nada)
   probar SERVICIO [--veces N]       solo corre el checker
@@ -82,7 +84,7 @@ class Checker:
             sys.exit(f"[X] '{nombre}' no está en {ruta}. Agrégalo (mismo nombre) para poder parchar.")
         self.svc = dict(svcs[0])
         if self.svc.get("type") == "script" and not Path(self.svc["script"]).is_absolute():
-            self.svc["script"] = str((ruta.parent / self.svc["script"]).resolve())
+            self.svc["script"] = str((Path(sla_monitor.__file__).resolve().parent / self.svc["script"]).resolve())
         self.estado: dict = {}  # se conserva: lo guardado ANTES se relee DESPUÉS (ve CORRUPT)
 
     def una(self):
@@ -249,6 +251,16 @@ def cmd_aplicar(cfg, vb, a):
         avisar_equipo(cfg, f"✅ parche {svc['nombre']}: {a.nota or ', '.join(pares)} (checker OK)")
         return reg
 
+    if despues[-1] == "OK" and despues.count("OK") >= len(despues) - 1:
+        info("Un solo fallo suelto: confirmo con 3 pruebas más antes de decidir")
+        despues += chk.varias(3, a.espera)
+    if despues[-3:] == ["OK"] * 3:
+        reg["estado"] = "aplicado"
+        escribir_registro(reg)
+        bitacora("parche", id=pid, servicio=svc["nombre"], nota=a.nota, recarga=r_msg, checker=despues)
+        ok(c(VERDE, f"PARCHE {pid} APLICADO (hubo un fallo suelto, luego OK seguido)"))
+        avisar_equipo(cfg, f"✅ parche {svc['nombre']}: {a.nota or ', '.join(pares)} (checker OK)")
+        return reg
     error(f"El checker NO sale OK después del parche: {despues}")
     if not estaba_ok or a.sin_rollback:
         reg["estado"] = "aplicado_con_fallas"
@@ -343,9 +355,12 @@ def cmd_reaplicar(cfg, vb, a):
                                  + reg.get("nota", "").removeprefix("reaplicado: "), si=a.si, sin_rollback=False, pruebas=3, espera=3,
                                  espera_inicial=1)
         nuevo = cmd_aplicar(cfg, vb, sub)
-        if nuevo:  # el viejo queda reemplazado por el nuevo (así no hay dos "aplicado" iguales)
-            reg["estado"] = f"reemplazado por {nuevo['id']}"
-            escribir_registro(reg)
+        # el viejo queda reemplazado (así no hay dos "aplicado" iguales) o perdido: si reaplicarlo
+        # rompía el checker, no se reintenta en bucle
+        reg["estado"] = f"reemplazado por {nuevo['id']}" if nuevo else "perdido (reaplicar falló)"
+        escribir_registro(reg)
+        if not nuevo:
+            avisar_equipo(cfg, f"🚨 no se pudo reaplicar el parche {reg['id']} de {reg['servicio']}: revisar a mano")
 
 
 def cmd_traer(cfg, vb, a):
@@ -361,6 +376,34 @@ def cmd_traer(cfg, vb, a):
         destino.write_bytes(d)
         (destino.parent / (destino.name + ".orig")).write_bytes(d)
         ok(f"{ruta} -> {destino}  (copia intacta: {destino.name}.orig)")
+
+
+def cmd_editar(cfg, vb, a):
+    """traer + abrir el editor + aplicar, en un paso."""
+    import os
+    import shutil
+    import subprocess
+    svc = servicio(cfg, a.servicio)
+    ruta = absoluta(svc, a.ruta)
+    d = vb.leer(ruta, contenedor=svc.get("contenedor"))
+    if d is None:
+        sys.exit(f"[X] No pude leer {ruta}")
+    if b"\x00" in d[:8000]:
+        sys.exit("[X] Es un binario: usa binparche.py (ver DEFENSA.md, 'Parchar binarios')")
+    local = TRABAJO / svc["nombre"] / a.ruta.lstrip("/")
+    local.parent.mkdir(parents=True, exist_ok=True)
+    if not local.exists() or a.desde_cero:
+        local.write_bytes(d)
+        (local.parent / (local.name + ".orig")).write_bytes(d)
+    editor = os.environ.get("EDITOR") or next((e for e in ("nano", "vim", "vi") if shutil.which(e)), "vi")
+    info(f"Abriendo {local} con {editor}. Guarda y cierra para aplicar.")
+    subprocess.call([editor, str(local)])
+    if local.read_bytes() == d:
+        info("Sin cambios: no se aplica nada")
+        return
+    sub = argparse.Namespace(servicio=svc["nombre"], pares=[f"{ruta}={local}"], nota=a.nota, si=False,
+                             sin_rollback=False, pruebas=3, espera=3, espera_inicial=1)
+    cmd_aplicar(cfg, vb, sub)
 
 
 def cmd_probar(cfg, vb, a):
@@ -387,6 +430,11 @@ def main():
     p.add_argument("--pruebas", type=int, default=3, help="veces que corre el checker después")
     p.add_argument("--espera", type=float, default=3, help="segundos entre pruebas")
     p.add_argument("--espera-inicial", type=float, default=1, help="segundos antes de la 1ª prueba")
+    p = sub.add_parser("editar", help="traer + editor + aplicar en un paso")
+    p.add_argument("servicio")
+    p.add_argument("ruta")
+    p.add_argument("--nota")
+    p.add_argument("--desde-cero", action="store_true", help="descartar la copia de trabajo anterior")
     p = sub.add_parser("probar")
     p.add_argument("servicio")
     p.add_argument("--veces", type=int, default=3)
@@ -403,7 +451,7 @@ def main():
         return cmd_probar(cfg, None, a)
     vb = conectar(cfg, a.vulnbox, a.local)
     try:
-        {"traer": cmd_traer, "aplicar": cmd_aplicar, "lista": cmd_lista, "deshacer": cmd_deshacer,
+        {"traer": cmd_traer, "aplicar": cmd_aplicar, "editar": cmd_editar, "lista": cmd_lista, "deshacer": cmd_deshacer,
          "reaplicar": cmd_reaplicar}[a.cmd](cfg, vb, a)
     finally:
         vb.cerrar()

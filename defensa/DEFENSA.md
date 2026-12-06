@@ -3,30 +3,34 @@
 Objetivo: **el SLA nunca baja**. Nunca reiniciar un servicio para "arreglar" algo; nunca
 firewall; nunca tocar lo del organizador. Las alertas las da el monitoreo; aquí está cómo actuar.
 
-## Preparación (una vez, con datos reales)
+## Lo de todos los días: 4 comandos
 
 ```bash
-cp defensa/defensa.example.yaml defensa/defensa.yaml      # vulnbox, servicios, rutas, recarga, bd
-# cada servicio también en monitoring/services.yaml, con el MISMO nombre y un checker de
-# monitoring/checkers/ (guardar y releer como el jurado): sin checker no se parcha.
-python3 defensa/respaldo.py completo          # código + BD + hashes, y primera versión del espejo
-python3 defensa/guardian.py foto              # versión buena de llaves, cron, sudoers, cuentas
+python3 defensa/defensa.py detectar --vulnbox root@IP   # escribe defensa.yaml solo (revisar lo marcado REVISAR)
+python3 defensa/defensa.py iniciar                      # respaldo completo + foto buena (vulnbox limpio)
+python3 defensa/defensa.py vigilar                      # dejar corriendo todo el juego
+python3 defensa/defensa.py estado                       # una pantalla con todo
 ```
+`vigilar` hace, en una sola terminal: deshacer llaves/cron/cuentas plantadas (10 s), reaplicar
+solo los parches que desaparezcan (60 s, con checker y rollback), volcado de BD (5 min) y
+espejo del código con historial (2 min).
 
-## Lo que queda corriendo todo el juego (laptop de Defensa)
+Cada servicio tiene que estar también en `monitoring/services.yaml` con el MISMO nombre y un
+checker de `monitoring/checkers/` (guarda y relee como el jurado): sin checker no se parcha.
+
+## Parchar (lo más fácil)
 
 ```bash
-python3 defensa/guardian.py vigilar --cada 10     # deshace llaves/cron/cuentas plantadas
-python3 defensa/respaldo.py bd --cada 300          # volcado de BD cada 5 min
-python3 defensa/respaldo.py espejo --cada 120      # historial del código cada 2 min
+python3 defensa/parchar.py editar SERVICIO ruta/archivo.py --nota "qué arregla"
 ```
+Abre el archivo en el editor; al guardar y cerrar lo aplica con todo el flujo seguro.
 
 ## Playbooks
 
 ### 🚨 Nos roban flags de un servicio (flagwatch / scoreboard)
 1. Ver el exploit: `traffic/ataques_capturados/` (flagwatch) o el tráfico de ese puerto.
 2. Entender QUÉ bug usa (ver `defensa/PARCHES.md`). No parchar a ciegas.
-3. `parchar.py traer SERVICIO archivo` → editar el mínimo → `parchar.py aplicar ...`.
+3. `parchar.py editar SERVICIO archivo --nota "..."` (el cambio mínimo; ver PARCHES.md).
 4. Pasarle el exploit a Ataque: sirve contra los demás.
 
 ### 🔴 Servicio DOWN o MUMBLE justo después de un parche
@@ -63,6 +67,7 @@ dónde entró (bug del servicio → parchar).
 
 ### 🔄 El organizador reseteó el vulnbox
 ```bash
+# `defensa.py vigilar` ya reaplica solo los parches perdidos. A mano:
 python3 defensa/parchar.py reaplicar
 python3 defensa/guardian.py foto        # solo si el vulnbox quedó limpio
 ```

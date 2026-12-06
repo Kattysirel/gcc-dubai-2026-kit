@@ -96,8 +96,9 @@ def deshacer(vb, ruta: str, bueno: bytes | None) -> tuple[bool, str]:
 def cmd_vigilar(cfg, vb, a):
     if not (BUENO / "manifiesto.json").exists():
         sys.exit("[X] No hay foto buena. Primero: guardian.py foto (con el vulnbox limpio)")
-    info(f"Vigilando {len(leer_foto(BUENO))} archivo(s) de acceso cada {a.cada}s "
-         f"({'solo mostrar' if a.solo_mostrar else 'deshaciendo cambios'})")
+    if not a.una_vez:
+        info(f"Vigilando {len(leer_foto(BUENO))} archivo(s) de acceso cada {a.cada}s "
+             f"({'solo mostrar' if a.solo_mostrar else 'deshaciendo cambios'})")
     while True:
         try:
             _, difs = diferencias(vb, cfg)

@@ -180,7 +180,8 @@ def cmd_espejo(cfg, vb, a):
                 t.extractall(d, filter="data")
             _git(d, "add", "-A")
             if _git(d, "diff", "--cached", "--quiet").returncode == 0:
-                info(f"{svc['nombre']}: sin cambios")
+                if not getattr(a, "cada", None) and not getattr(a, "silencioso", False):
+                    info(f"{svc['nombre']}: sin cambios")
                 continue
             cambios = _git(d, "diff", "--cached", "--name-status").stdout.strip().splitlines()
             _git(d, "commit", "-q", "-m", f"{sello()} espejo")
@@ -203,20 +204,27 @@ def cmd_restaurar(cfg, vb, a):
     svc = servicio(cfg, a.servicio)
     ruta = svc["ruta"].rstrip("/")
     archivos: dict[str, bytes] = {}
+    exec_bit: set[str] = set()
     if a.tar:
         with tarfile.open(a.tar, "r:gz") as t:
             for m in t.getmembers():
                 if m.isfile():
                     rel = m.name.split("/", 1)[1] if "/" in m.name else m.name
                     archivos[rel] = t.extractfile(m).read()
+                    if m.mode & 0o100:
+                        exec_bit.add(rel)
     else:
         d = ESPEJO / svc["nombre"]
         version = a.version or "HEAD"
-        lista = _git(d, "ls-tree", "-r", "--name-only", version).stdout.splitlines()
+        filas = _git(d, "ls-tree", "-r", version).stdout.splitlines()
+        lista = [f.split("\t", 1)[1] for f in filas]
+        ejecutables = {f.split("\t", 1)[1] for f in filas if f.startswith("100755")}
         base = _base_espejo(svc) + "/"
         for rel in lista:
             r = subprocess.run(["git", "-C", str(d), "show", f"{version}:{rel}"], capture_output=True)
             archivos[rel[len(base):] if rel.startswith(base) else rel] = r.stdout
+            if rel in ejecutables:
+                exec_bit.add(rel[len(base):] if rel.startswith(base) else rel)
     if a.archivo:
         archivos = {k: v for k, v in archivos.items() if k == a.archivo.lstrip("/")}
         if not archivos:
@@ -244,6 +252,8 @@ def cmd_restaurar(cfg, vb, a):
         if not listo:
             fallos += 1
             error(f"{rel}: {err}")
+        elif rel in exec_bit:
+            vb.correr(f"chmod +x {q(destino)}", contenedor=svc.get("contenedor"))
     r_ok, r_msg = recargar(vb, svc, a.si)
     (ok if r_ok else aviso)(r_msg)
     bitacora("restaurar", servicio=svc["nombre"], archivos=cambiar, fallos=fallos, recarga=r_msg)

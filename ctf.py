@@ -163,7 +163,7 @@ def ac_simulador():
 # ROLES: icono, nombre, mision, y los pasos (en orden) de ese rol.
 # ===========================================================================
 ROLES = [
-    ("🛡️", "DEFENSA", "Proteger nuestros servicios: respaldar, vigilar y parchar.", [
+    ("🛡️", "LAPTOP 1", "Defensa: proteger nuestros servicios (respaldar, vigilar y parchar).", [
         ("1) Detectar servicios del vulnbox", ac_detectar),
         ("2) Iniciar (respaldo + foto limpia)", ac_iniciar),
         ("3) Vigilar (DEJAR CORRIENDO)", ac_vigilar),
@@ -173,22 +173,22 @@ ROLES = [
         ("Deshacer un parche", ac_deshacer),
         ("Estado de la defensa", ac_estado),
     ]),
-    ("📊", "MONITOREO", "Mirar el tablero y avisar al equipo cuando algo se ponga rojo.", [
+    ("📊", "LAPTOP 2", "Monitoreo: mirar el tablero y avisar cuando algo se ponga rojo.", [
         ("1) Tablero (DEJAR CORRIENDO y mirarlo)", ac_tablero),
         ("2) Plantar trampas en el vulnbox", ac_trampas),
         ("Ver el MANUAL (vigilantes uno por uno)", ac_manual),
     ]),
-    ("🚜", "GRANJA DE ATAQUES", "Operar el runner: lanza los exploits a todos los rivales.", [
+    ("🚜", "LAPTOP 3", "Granja de ataques: operar el runner (lanza los exploits a todos).", [
         ("1) Probar UNA ronda", ac_granja_once),
         ("2) Correr en bucle (DEJAR CORRIENDO)", ac_granja_bucle),
         ("Ver la guia de ataque", ac_ver_ataque),
     ]),
-    ("🧨", "EXPLOITS", "Encontrar bugs y escribir los exploits que usa la granja.", [
+    ("🧨", "LAPTOP 4", "Exploits: encontrar bugs y escribir los exploits que usa la granja.", [
         ("1) Ver la guia y las plantillas", ac_ver_ataque),
         ("2) Copiar una plantilla para trabajar", ac_copiar_plantilla),
         ("3) Probar mi exploit contra un rival", ac_probar_exploit),
     ]),
-    ("👤", "CAPITAN / APOYO", "Coordinar, mirar el estado general y echar una mano.", [
+    ("👤", "LAPTOP 5", "Capitan / apoyo: coordinar, mirar el estado general y echar una mano.", [
         ("Tablero general", ac_tablero),
         ("Estado de la defensa", ac_estado),
         ("Simulador de practica", ac_simulador),

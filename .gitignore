@@ -38,3 +38,6 @@ monitoring/alertas_log.jsonl
 # Defensa: datos reales del juego (respaldos, parches, claves) y config real
 defensa/datos/
 defensa/defensa.yaml
+
+# Wheels offline: binarios grandes (~53MB), van por USB, no por git
+vendor/wheels/

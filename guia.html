@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GCC Dubai 2026 — Guía por roles</title>
+<style>
+  :root{
+    --bg:#0f1420; --card:#171d2b; --ink:#e8edf6; --soft:#9aa7bd; --line:#273048;
+    --def:#3b82f6; --mon:#22c55e; --gra:#f59e0b; --exp:#ef4444; --cap:#a855f7; --prep:#06b6d4;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;line-height:1.5}
+  header{padding:28px 20px 10px;text-align:center}
+  header h1{margin:0 0 6px;font-size:26px}
+  header p{margin:0;color:var(--soft)}
+  .pill{display:inline-block;margin-top:12px;padding:8px 14px;border:1px solid var(--line);
+        border-radius:999px;color:var(--soft);font-size:14px}
+  .pill code{color:#ffd37a}
+  .steps-bar{max-width:1100px;margin:18px auto 6px;padding:14px 18px;background:var(--card);
+             border:1px solid var(--line);border-radius:14px}
+  .steps-bar b{color:#ffd37a}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;
+        max-width:1100px;margin:16px auto;padding:0 16px 40px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;
+        display:flex;flex-direction:column}
+  .card h2{margin:0;padding:16px 18px;font-size:19px;display:flex;align-items:center;gap:10px;
+           color:#0b0f17}
+  .card .mision{padding:12px 18px;color:var(--soft);border-bottom:1px solid var(--line)}
+  ol{margin:0;padding:14px 18px 18px 36px}
+  ol li{margin-bottom:12px}
+  .t{font-weight:600}
+  code{background:#0c111b;border:1px solid var(--line);border-radius:7px;padding:2px 7px;
+       font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;
+       color:#c7d2fe;display:inline-block;margin-top:3px;word-break:break-all}
+  .tag{font-size:12px;color:#0b0f17;background:#ffd37a;border-radius:6px;padding:1px 7px;font-weight:700}
+  .def h2{background:var(--def)} .mon h2{background:var(--mon)} .gra h2{background:var(--gra)}
+  .exp h2{background:var(--exp)} .cap h2{background:var(--cap)} .prep h2{background:var(--prep)}
+  footer{text-align:center;color:var(--soft);padding:0 20px 36px;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <h1>GCC Dubai 2026 — Guía por roles</h1>
+  <p>Cada laptop tiene UNA misión. Solo tocas 2 cosas: el <b>menú</b> y el <b>tablero</b>.</p>
+  <span class="pill">Abre el menú con &nbsp;<code>python3 ctf.py</code>&nbsp; y elige tu rol</span>
+</header>
+
+<div class="steps-bar">
+  <b>Orden del día:</b> &nbsp; Antes → <b>Preparación</b> (copiar configs, frase secreta).
+  &nbsp; Al recibir el vulnbox → <b>Defensa</b> (detectar, iniciar) + <b>Autoescaneo</b>.
+  &nbsp; Durante → <b>Defensa vigilar</b> · <b>Tablero</b> · <b>Granja en bucle</b>.
+  &nbsp; Si algo se pone <b>rojo</b> → parchar / restaurar.
+</div>
+
+<div class="grid">
+
+  <section class="card def">
+    <h2>🛡️ Defensa</h2>
+    <div class="mision">Proteger nuestros servicios: respaldar, vigilar y parchar.</div>
+    <ol>
+      <li><span class="t">Detectar servicios</span><br><code>python3 defensa/defensa.py detectar --vulnbox usuario@ip</code></li>
+      <li><span class="t">Iniciar</span> (respaldo + foto limpia)<br><code>python3 defensa/defensa.py iniciar</code></li>
+      <li><span class="t">Vigilar</span> <span class="tag">DEJAR CORRIENDO</span><br><code>python3 defensa/defensa.py vigilar</code></li>
+      <li><span class="t">Parchar</span> (te roban flags)<br><code>python3 defensa/parchar.py editar SERVICIO archivo --nota "..."</code></li>
+      <li><span class="t">Restaurar</span> (lo rompieron)<br><code>python3 defensa/respaldo.py restaurar SERVICIO --aplicar</code></li>
+    </ol>
+  </section>
+
+  <section class="card mon">
+    <h2>📊 Monitoreo</h2>
+    <div class="mision">Mirar el tablero y avisar cuando algo se ponga rojo.</div>
+    <ol>
+      <li><span class="t">Tablero</span> <span class="tag">DEJAR CORRIENDO</span><br><code>python3 monitoring/dashboard.py --bind 0.0.0.0</code><br>Abrir en el navegador: <code>http://IP:8080</code></li>
+      <li><span class="t">Plantar trampas</span> (señuelos)<br><code>python3 monitoring/trampas.py plantar --ssh usuario@ip</code></li>
+    </ol>
+  </section>
+
+  <section class="card gra">
+    <h2>🚜 Granja de ataques</h2>
+    <div class="mision">Operar el runner: lanza los exploits a TODOS los rivales.</div>
+    <ol>
+      <li><span class="t">Probar una ronda</span><br><code>python3 flagfarm/attack_runner.py --config config.yaml --once</code></li>
+      <li><span class="t">Correr en bucle</span> <span class="tag">DEJAR CORRIENDO</span><br><code>python3 flagfarm/attack_runner.py --config config.yaml</code></li>
+    </ol>
+  </section>
+
+  <section class="card exp">
+    <h2>🧨 Exploits</h2>
+    <div class="mision">Encontrar bugs y escribir los exploits que usa la granja.</div>
+    <ol>
+      <li><span class="t">Leer la guía y las plantillas</span><br><code>flagfarm/ATAQUE.md</code></li>
+      <li><span class="t">Copiar una plantilla</span><br><code>cp flagfarm/exploits/_plantilla_sqli.py flagfarm/exploits/portal_sqli.py</code></li>
+      <li><span class="t">Probar tu exploit</span><br><code>python3 flagfarm/probar.py exploits/portal_sqli.py 10.10.1.1</code></li>
+    </ol>
+  </section>
+
+  <section class="card cap">
+    <h2>👤 Capitán / apoyo</h2>
+    <div class="mision">Coordinar, mirar el estado general y echar una mano.</div>
+    <ol>
+      <li><span class="t">Tablero general</span><br><code>python3 monitoring/dashboard.py --bind 0.0.0.0</code></li>
+      <li><span class="t">Estado de la defensa</span><br><code>python3 defensa/defensa.py estado</code></li>
+      <li><span class="t">Simulador de práctica</span><br><code>python3 practice/ctf_sim.py</code></li>
+    </ol>
+  </section>
+
+  <section class="card prep">
+    <h2>🧰 Preparación (antes)</h2>
+    <div class="mision">Lo de antes del juego: configs, autoescaneo y ensayar.</div>
+    <ol>
+      <li><span class="t">Copiar configs</span> (y editarlos con datos del jurado)<br><code>menú → p</code></li>
+      <li><span class="t">Autoescaneo</span><br><code>python3 selfscan/selfscan.py usuario@ip</code></li>
+      <li><span class="t">Ensayar</span> (muy recomendado)<br><code>python3 practice/ctf_sim.py</code></li>
+    </ol>
+  </section>
+
+</div>
+
+<footer>Esta guía es un mapa. Para ejecutar, abre el menú: <code>python3 ctf.py</code> y elige tu rol.</footer>
+</body>
+</html>

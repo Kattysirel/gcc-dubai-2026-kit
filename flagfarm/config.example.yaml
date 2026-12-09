@@ -17,6 +17,12 @@ flag_regex: "[A-Za-z0-9+/=_-]{20,64}={0,2}"
 
 round_seconds: 60  # el PDF dice "rounds last for 1 minute" para la final de Dubai
 
+# --- Aviso a defensa (opcional pero MUY recomendado) -------------------------------------
+# Si un exploit funciona contra un rival, el MISMO bug lo tenemos nosotros (vulnbox
+# idénticos). La granja avisa por el bus del equipo para que defensa parche ese servicio.
+# Debe ser el MISMO secret.txt que usan monitoreo y defensa. Déjalo vacío para no avisar.
+alert_secret: "../monitoring/secret.txt"
+
 # --- Envío de flags al jurado ---
 # protocol: "http" o "tcp_line" según publique el organizador.
 submit:

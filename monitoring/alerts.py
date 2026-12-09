@@ -165,7 +165,7 @@ def clasificar(msg: str) -> tuple[str, str]:
             break
     palabra = t.split(" ", 1)[0].rstrip(":")
     if palabra in ("FIM", "DOCKER", "TRAMPA", "FLAGWATCH", "PROCESOS", "RED", "RECURSOS", "LOGS",
-                   "SLA", "JURADO", "VIGÍA", "EQUIPO", "DEFENSA"):
+                   "SLA", "JURADO", "VIGÍA", "EQUIPO", "DEFENSA", "ATAQUE"):
         origen = palabra
     elif "scoreboard" in t.lower() or "flag(s)" in t or "EXPLOTANDO" in t:
         origen = "JURADO"
@@ -192,7 +192,7 @@ def cuerpo(msg: str) -> str:
             break
     palabra, _, resto = t.partition(" ")
     if palabra.rstrip(":") in ("FIM", "DOCKER", "TRAMPA", "FLAGWATCH", "PROCESOS", "RED", "RECURSOS",
-                               "LOGS", "EQUIPO", "DEFENSA") and resto:
+                               "LOGS", "EQUIPO", "DEFENSA", "ATAQUE") and resto:
         return resto
     return t
 

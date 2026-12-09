@@ -65,7 +65,8 @@ def load_exploits() -> dict[str, callable]:
     return exploits
 
 
-def run_round(exploits: dict[str, callable], targets: list[str], timeout: float) -> list[str]:
+def run_round(exploits: dict[str, callable], targets: list[str], timeout: float,
+              avisar=None) -> list[str]:
     found: list[str] = []
     with ThreadPoolExecutor(max_workers=max(4, len(targets))) as pool:
         futures = {}
@@ -83,7 +84,28 @@ def run_round(exploits: dict[str, callable], targets: list[str], timeout: float)
             if flags:
                 log.info("Exploit %s contra %s: %d flag(s)", name, target, len(flags))
                 found.extend(flags)
+                if avisar:
+                    avisar(name)  # mismo bug => defensa debe parcharlo en nuestro vulnbox
     return found
+
+
+def _abrir_bus(cfg: dict):
+    """Bus de alertas hacia defensa/monitoreo (el mismo secret.txt del equipo).
+    Si no está configurado o falla, devuelve None y el ataque sigue igual."""
+    ruta = cfg.get("alert_secret")
+    if not ruta:
+        return None
+    import sys
+    p = Path(ruta)
+    if not p.is_absolute():
+        p = (Path(__file__).parent / p).resolve()
+    try:
+        sys.path.insert(0, str((Path(__file__).parent.parent / "monitoring").resolve()))
+        from alerts import AlertBus
+        return AlertBus(p.read_text(encoding="utf-8").strip())
+    except Exception as e:  # noqa: BLE001
+        log.warning("No se pudo abrir el bus hacia defensa (%s); el ataque sigue sin avisar.", e)
+        return None
 
 
 def main():
@@ -100,6 +122,22 @@ def main():
     submitter = Submitter(cfg["submit"])
     seen: set[str] = set()
 
+    # Aviso a defensa: si un exploit funciona contra un rival, el MISMO bug lo tenemos
+    # nosotros (vulnbox idénticos) -> hay que parchar ese servicio. Se avisa una vez por
+    # exploit, por el bus del equipo, y sale en el tablero como alerta ATAQUE (roja).
+    bus = _abrir_bus(cfg)
+    reportados: set[str] = set()
+
+    def avisar(nombre: str) -> None:
+        if not bus or nombre in reportados:
+            return
+        reportados.add(nombre)
+        bus.send(f"🚨 ATAQUE '{nombre}' funciona contra rivales -> PARCHAR ese servicio "
+                 f"en nuestro vulnbox (mismo bug)"[:400])
+
+    if bus:
+        log.info("Avisos a defensa: ACTIVOS (al explotar, se avisa por el bus del equipo).")
+
     log.info("Flag farm iniciado | %d targets | ronda=%ss", len(targets), round_seconds)
 
     while True:
@@ -108,7 +146,7 @@ def main():
             log.warning("No hay exploits en %s todavía.", EXPLOITS_DIR)
 
         t0 = time.monotonic()
-        flags = run_round(exploits, targets, timeout=min(10.0, round_seconds / 3))
+        flags = run_round(exploits, targets, timeout=min(10.0, round_seconds / 3), avisar=avisar)
         new_flags = [f for f in flags if f not in seen]
         seen.update(new_flags)
 

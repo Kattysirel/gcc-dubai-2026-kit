@@ -1,0 +1,1241 @@
+==========================================================================
+            KIT DEL EQUIPO - ATTACK/DEFENSE CTF
+            MANUAL COMPLETO (para leer offline)
+==========================================================================
+
+CONTENIDO:
+  1. README  - instalacion, roles y tareas pendientes
+  2. DEFENSA - como proteger y parchar nuestros servicios
+  3. PARCHES - recetas de parches concretos
+  4. MONITOREO - el tablero y los vigilantes
+  5. ATAQUE - la granja y como escribir exploits
+  6. AUTOESCANEO - mirar nuestro vulnbox como un rival
+  7. REDUNDANCIA - levantar otra laptop sin internet
+  8. CHAT DEL EQUIPO - IRC local
+
+
+==========================================================================
+  1. README (tutorial principal)
+==========================================================================
+
+# Kit del equipo — Attack/Defense CTF
+
+Herramientas para un CTF de **ataque y defensa**. Todo está en **Python** y funciona
+**sin internet y sin IA**. Cada laptop tiene **una misión** y abre un menú que solo le
+muestra lo suyo.
+
+Este documento es el tutorial del equipo: **cómo se instala, qué hace cada laptop y qué
+le falta a cada una**. Léelo, pruébalo y mejóralo.
+
+---
+
+## 1. Instalación
+
+### Con internet (lo normal, antes del juego)
+
+Clona el repo y corre el setup en **cada** laptop:
+
+```bash
+git clone https://github.com/Kattysirel/gcc-dubai-2026-kit.git
+cd gcc-dubai-2026-kit
+```
+
+```bash
+sudo apt update && sudo apt install -y python3 python3-pip ngircd
+bash setup.sh
+```
+
+- `setup.sh` instala las librerías de Python (`pyyaml`, `scapy`, `pwntools`).
+- `ngircd` solo hace falta en la laptop que haga de servidor del chat (ver §6).
+
+### Sin internet (laptop de respaldo)
+
+Las librerías van ya descargadas en `vendor/wheels/` (se llevan por USB, no por git):
+
+```bash
+python3 -m pip install --no-index --find-links vendor/wheels pyyaml scapy pwntools
+```
+
+Procedimiento completo de respaldo y portabilidad en **`REDUNDANCIA.md`**.
+
+### Comprobar que quedó lista
+
+```bash
+python3 -c "import yaml, scapy, pwn; print('deps OK')"
+python3 practice/ctf_sim.py      # partida de práctica, 100% local
+```
+
+---
+
+## 2. El menú (lo único que hay que recordar)
+
+En cualquier laptop:
+
+```bash
+python3 ctf.py
+```
+
+Eliges el número de tu laptop y ves **solo tus pasos**, en orden. Cada opción explica
+en palabras simples qué hace antes de ejecutar nada. También hay un **mapa visual**:
+abre `guia.html` en el navegador (`xdg-open guia.html`).
+
+No hace falta memorizar comandos: todo se lanza desde el menú.
+
+---
+
+## 3. Qué hace cada laptop (los roles)
+
+| Laptop | Misión | Qué deja corriendo / su herramienta |
+|---|---|---|
+| **1 — Defensa** | Proteger nuestros servicios: respaldar, vigilar y parchar | `defensa/defensa.py vigilar` |
+| **2 — Monitoreo** | Mirar el tablero y avisar cuando algo se ponga rojo | `monitoring/dashboard.py --bind 0.0.0.0` |
+| **3 — Granja de ataques** | Lanzar los exploits a todos los rivales cada ronda | `flagfarm/attack_runner.py --config config.yaml` |
+| **4 — Exploits** | Encontrar bugs y escribir los exploits que usa la granja | `flagfarm/probar.py exploits/mi_exploit.py IP` |
+| **5 — Capitán / apoyo** | Coordinar, mirar el estado general, 2º de exploits | `defensa/defensa.py estado` |
+
+---
+
+## 4. Lo que le falta a cada rol (tareas pendientes)
+
+El **código ya está hecho y probado**. Lo que falta es lo que depende de los datos
+reales (que no están en el repo) o del trabajo de cada quien durante el juego:
+
+### Laptop 1 — Defensa
+- [ ] Al tener el vulnbox: correr **Detectar** y luego **Iniciar** (respaldo + foto limpia).
+- [ ] Escribir **parches reales** cuando roben flags (recetas en `defensa/PARCHES.md`).
+- Código listo: respaldo, vigilancia e hot-patch atómico funcionan.
+
+### Laptop 2 — Monitoreo
+- [ ] Copiar los configs reales: `monitoring/services.yaml` y `monitoring/scoreboard.yaml`.
+- [ ] Poner la **misma** `monitoring/secret.txt` que las demás laptops (ver §6).
+- Código listo: tablero, vigilantes (procesos, red, archivos, docker) y trampas.
+
+### Laptop 3 — Granja de ataques
+- [ ] Crear `flagfarm/config.yaml` con las **IPs de los rivales**, el **formato de flag**
+      y el **endpoint de envío** reales.
+- Código listo: el runner recarga exploits solo, dispara en paralelo y envía flags.
+
+### Laptop 4 — Exploits  ← **el hueco principal**
+- [ ] **Escribir los exploits concretos.** Las plantillas están
+      (`sqli`, `blind_sqli`, `cmdi`, `ssti`, `pathtraversal`, `idor`, `jwt`, `authbypass`, `pwn`),
+      pero el exploit real se escribe al **ver el bug del servicio**.
+- [ ] Probarlos con `flagfarm/probar.py` y dejarlos en `flagfarm/exploits/` sin el `_`.
+- Guía paso a paso en `flagfarm/ATAQUE.md`.
+
+### Laptop 5 — Capitán / apoyo
+- [ ] Coordinar: repartir servicios entre Exploits, vigilar el estado general.
+- [ ] Respaldo: si una laptop muere, levanta su rol con el USB (ver `REDUNDANCIA.md`).
+
+### Pendiente común (todas)
+- [ ] Copiar los `*.example.*` a sus nombres reales (menú → `p` → *Copiar configs*).
+- [ ] La **misma frase secreta** (`secret.txt`) en las 5 laptops.
+
+---
+
+## 5. La idea clave: un bug sirve para las dos cosas
+
+Todas las vulnbox son **idénticas**. Así que cualquier bug que alguien encuentre sirve
+para **atacar a los rivales Y para parchar lo nuestro** a la vez:
+
+- Lo encuentra **Exploits** → se lo pasa a la **Granja** para robar flags a los rivales.
+- A la vez → **Defensa** parcha ese mismo servicio en nuestro vulnbox.
+
+La granja avisa sola: cuando un exploit funciona contra un rival, manda al tablero una
+alerta **"ATAQUE: parchar ese servicio"** con el nombre del exploit. Defensa sabe qué
+arreglar sin que nadie se lo diga a mano. **Ataque y defensa están unidos por el tablero.**
+
+---
+
+## 6. Cómo se conectan las 5 laptops
+
+1. **Misma frase secreta** en las 5. Copia `monitoring/secret.example.txt` a
+   `monitoring/secret.txt` y pon una frase cualquiera, **la misma en todas** (se pasa en
+   persona, nunca por el repo). Con eso comparten el **bus de alertas**: lo que detecta
+   una, lo ven las demás.
+2. **El tablero** (Laptop 2) junta todo: servicios caídos, alertas, intrusos. Cualquier
+   laptop lo abre en el navegador.
+3. **Chat del equipo** (opcional): una laptop levanta el chat IRC y las demás se conectan.
+   Ver `teamchat/README.md`.
+
+---
+
+## 7. Flujo durante el juego
+
+**Al empezar (una vez):** copiar configs · misma `secret.txt` · Defensa → Detectar e Iniciar · Autoescaneo del vulnbox.
+
+**Dejar corriendo, cada uno en su laptop:**
+- Laptop 1 → **Vigilar**
+- Laptop 2 → **Tablero** (y mirarlo todo el rato)
+- Laptop 3 → **Granja en bucle**
+- Laptop 4 y 5 → buscar bugs y escribir exploits
+
+**Si algo se pone ROJO en el tablero:**
+- *Te roban flags* → Laptop 1 **parcha** ese servicio.
+- *Servicio caído* → Laptop 1 **restaura** el código.
+- Alerta *"ATAQUE"* → **parchar** ese servicio (lo tenemos igual de vulnerable).
+
+---
+
+## 8. Reglas de oro (técnicas)
+
+- **Nunca reiniciar un servicio para parcharlo.** Se reemplaza el archivo en caliente
+  (atómico), con respaldo previo; si el parche rompe el servicio, se deshace solo.
+- **Nunca firewall** ni filtrar tráfico; **nunca tocar** lo que no es nuestro.
+- Detalles en `defensa/DEFENSA.md`.
+
+---
+
+## 9. Guías por tema
+
+| Tema | Dónde |
+|---|---|
+| Empezar / menú | este README y `python3 ctf.py` |
+| Mapa visual | `guia.html` |
+| Defensa | `defensa/DEFENSA.md`, `defensa/PARCHES.md` |
+| Monitoreo | `monitoring/MANUAL.txt` |
+| Ataque | `flagfarm/ATAQUE.md` |
+| Respaldo / sin internet | `REDUNDANCIA.md` |
+| Chat del equipo | `teamchat/README.md` |
+
+
+==========================================================================
+  2. DEFENSA (defensa/DEFENSA.md)
+==========================================================================
+
+# Defensa: qué correr y qué hacer en cada incidente
+
+Objetivo: **el SLA nunca baja**. Nunca reiniciar un servicio para "arreglar" algo; nunca
+firewall; nunca tocar lo del organizador. Las alertas las da el monitoreo; aquí está cómo actuar.
+
+## Lo de todos los días: 4 comandos
+
+```bash
+python3 defensa/defensa.py detectar --vulnbox root@IP   # escribe defensa.yaml solo (revisar lo marcado REVISAR)
+python3 defensa/defensa.py iniciar                      # respaldo completo + foto buena (vulnbox limpio)
+python3 defensa/defensa.py vigilar                      # dejar corriendo todo el juego
+python3 defensa/defensa.py estado                       # una pantalla con todo
+```
+`vigilar` hace, en una sola terminal: deshacer llaves/cron/cuentas plantadas (10 s), reaplicar
+solo los parches que desaparezcan (60 s, con checker y rollback), volcado de BD (5 min) y
+espejo del código con historial (2 min).
+
+Cada servicio tiene que estar también en `monitoring/services.yaml` con el MISMO nombre y un
+checker de `monitoring/checkers/` (guarda y relee como el jurado): sin checker no se parcha.
+
+## Parchar (lo más fácil)
+
+```bash
+python3 defensa/parchar.py editar SERVICIO ruta/archivo.py --nota "qué arregla"
+```
+Abre el archivo en el editor; al guardar y cerrar lo aplica con todo el flujo seguro.
+
+## Playbooks
+
+### 🚨 Nos roban flags de un servicio (flagwatch / scoreboard)
+1. Ver el exploit: `traffic/ataques_capturados/` (flagwatch) o el tráfico de ese puerto.
+2. Entender QUÉ bug usa (ver `defensa/PARCHES.md`). No parchar a ciegas.
+3. `parchar.py editar SERVICIO archivo --nota "..."` (el cambio mínimo; ver PARCHES.md).
+4. Pasarle el exploit a Ataque: sirve contra los demás.
+
+### 🔴 Servicio DOWN o MUMBLE justo después de un parche
+`parchar.py aplicar` ya lo deshace solo. Si fue un parche viejo:
+```bash
+python3 defensa/parchar.py lista
+python3 defensa/parchar.py deshacer ID
+```
+
+### 🔴 Servicio DOWN/MUMBLE sin parche nuestro (¿un rival rompió archivos?)
+```bash
+python3 defensa/respaldo.py espejo SERVICIO           # trae lo que hay ahora
+python3 defensa/respaldo.py historial SERVICIO        # qué archivos cambiaron y cuándo
+python3 defensa/respaldo.py restaurar SERVICIO --aplicar            # todo a la última versión buena
+python3 defensa/respaldo.py restaurar SERVICIO --version HASH --aplicar   # o a una anterior
+```
+Restaura archivo por archivo con mv atómico y recarga sin reiniciar.
+
+### 🟠 CORRUPT: se perdieron flags viejas (BD borrada o vaciada)
+Solo si la BD fue destruida (pierde lo guardado después del volcado):
+```bash
+python3 defensa/respaldo.py restaurar-bd SERVICIO --aplicar
+```
+
+### 🚨 Llave SSH, cron, usuario o sudoers plantados
+`guardian vigilar` ya lo deshace. Si fue un cambio nuestro legítimo: `guardian.py aceptar RUTA`.
+
+### 🚨 Proceso del rival (reverse shell, miner, `[kworker]` falso de usuario no root)
+```bash
+python3 defensa/guardian.py matar PID --arbol
+```
+Se niega si escucha un puerto (sería el servicio) o si es del organizador. Después: buscar por
+dónde entró (bug del servicio → parchar).
+
+### 🔄 El organizador reseteó el vulnbox
+```bash
+# `defensa.py vigilar` ya reaplica solo los parches perdidos. A mano:
+python3 defensa/parchar.py reaplicar
+python3 defensa/guardian.py foto        # solo si el vulnbox quedó limpio
+```
+
+### 🟡 Disco lleno
+No borrar nada de los servicios. Buscar logs/pcaps/basura del rival (`du -xh / | sort -h | tail`)
+y borrar solo eso.
+
+## Parchar binarios
+
+```bash
+python3 defensa/parchar.py traer SERVICIO bin/servicio
+python3 defensa/binparche.py info defensa/datos/trabajo/SERVICIO/bin/servicio
+python3 defensa/binparche.py llamadas defensa/datos/trabajo/SERVICIO/bin/servicio read
+python3 defensa/binparche.py bytes ...servicio 0x4011a2 --viejo "ba 00 02 00 00" --asm "mov edx, 0x40" -o /tmp/servicio.p
+python3 defensa/parchar.py aplicar SERVICIO bin/servicio=/tmp/servicio.p --nota "read limitado a 0x40"
+```
+Si el binario lo corre un proceso por conexión (xinetd/socat), toma efecto en la próxima
+conexión (`recarga: ninguna`). Si es un proceso persistente, el binario nuevo solo entra
+reiniciándolo: `parchar.py` pide confirmación antes (último recurso).
+
+## Dónde queda todo (defensa/datos/, fuera del repo)
+
+| Carpeta | Qué |
+|---|---|
+| `respaldos/` | completos (tar + hashes + BD) y volcados de BD |
+| `espejo/SERVICIO/` | git con cada versión del código |
+| `parches/` | registro.jsonl + originales y nuevos de cada parche |
+| `trabajo/` | copias para editar |
+| `guardian/bueno/` | versión buena de los archivos de acceso |
+| `bitacora.jsonl` | todo lo que la defensa hizo, con hora y laptop |
+
+
+==========================================================================
+  3. PARCHES (defensa/PARCHES.md)
+==========================================================================
+
+# Recetas de parches (A/D): cerrar el bug sin romper al checker
+
+Regla de oro: **el parche más chico que cierra el camino del exploit y deja intacto el camino
+del checker.** El checker usa la MISMA función que el exploit, pero de forma normal: guardar
+una flag y leerla con su propio usuario/token. Nunca borrar la funcionalidad.
+
+Flujo con las herramientas:
+
+```bash
+python3 defensa/parchar.py traer SERVICIO ruta/archivo        # copia de trabajo + .orig
+# editar defensa/datos/trabajo/SERVICIO/ruta/archivo
+python3 defensa/parchar.py aplicar SERVICIO ruta/archivo=defensa/datos/trabajo/SERVICIO/ruta/archivo --nota "qué arregla"
+```
+`aplicar` valida la sintaxis en el vulnbox, prueba con el checker y deshace solo si algo falla.
+
+Antes de parchar: **entender el exploit** (en el tráfico, `traffic/ataques_capturados/` de
+flagwatch, o leyendo el código). Parchar sin entender = parche incompleto (lección de equipos
+que lo hicieron).
+
+---
+
+## Prioridad: qué mirar primero en cada servicio
+
+1. Lo que lee/devuelve flags (notas, perfiles, archivos, mensajes): ¿quién puede leer qué?
+2. Autenticación: login, registro, tokens, sesiones, "olvidé mi contraseña".
+3. Todo lo que arma consultas, comandos o rutas con datos del usuario.
+4. Secretos fijos en el código (JWT, SECRET_KEY, semillas): todos los equipos tienen el mismo.
+
+---
+
+## 1. Control de acceso / IDOR (el bug más común en A/D)
+
+Síntoma: `GET /note/123` devuelve la nota aunque no sea tuya.
+
+```python
+# antes
+note = db.get_note(note_id)
+# después: además del id, el dueño
+note = db.get_note(note_id)
+if note is None or note.owner_id != current_user.id:
+    abort(404)            # 404 y no 403: no confirmar que existe
+```
+PHP: `WHERE id = ? AND owner = ?` con el usuario de la sesión, nunca uno que venga en la request.
+Cuidado: si el checker lee la flag con otro usuario (p.ej. compartiendo), respetar esa regla de
+compartir: leer cómo la usa el checker en el tráfico de las primeras rondas.
+
+## 2. Secretos fijos (JWT, SECRET_KEY de Flask/Django, semillas)
+
+Todos los vulnbox traen la misma clave: cualquiera firma tokens como cualquier usuario.
+
+```python
+app.secret_key = "s3cr3t"                     # antes
+app.secret_key = "<64 caracteres aleatorios>"  # después (python3 -c 'import secrets;print(secrets.token_hex(32))')
+```
+- Riesgo: invalida las sesiones/tokens ya emitidos. Si el checker reusa un token viejo para leer
+  flags viejas, saldrá MUMBLE/CORRUPT unas rondas. Normalmente el checker inicia sesión de nuevo:
+  `parchar.py aplicar` lo comprueba y deshace si no.
+- Necesita recarga (`hup:gunicorn`) porque la clave se lee al arrancar.
+- JWT: además, exigir el algoritmo: `jwt.decode(t, KEY, algorithms=["HS256"])` (cierra `alg: none`).
+- Semillas: `random.seed(1234)` / `srand(time(0))` para tokens -> `secrets.token_hex()`.
+
+## 3. SQL injection
+
+```python
+cur.execute(f"SELECT * FROM users WHERE name = '{name}'")         # antes
+cur.execute("SELECT * FROM users WHERE name = ?", (name,))         # después (sqlite: ?, mysql/pg: %s)
+```
+```php
+$r = $db->query("SELECT * FROM notes WHERE id = $id");             // antes
+$st = $db->prepare("SELECT * FROM notes WHERE id = ?"); $st->execute([$id]);  // después
+```
+```js
+db.query(`SELECT * FROM u WHERE n = '${n}'`)                        // antes
+db.query("SELECT * FROM u WHERE n = ?", [n])                        // después
+```
+Columnas/ORDER BY no se pueden parametrizar: lista blanca (`if col not in ("name","date")`).
+Error clásico que rompió un servicio (SECCON 2020): dejar comillas alrededor del placeholder
+(`'%s'`). Sin comillas.
+
+## 4. Inyección de comandos
+
+```python
+os.system(f"ping -c1 {host}")                                         # antes
+subprocess.run(["ping", "-c1", host], timeout=5)                      # después (sin shell)
+```
+```php
+system("convert " . $f);                     // antes
+system("convert " . escapeshellarg($f));     // después
+```
+Si hace falta shell: validar con regex estricta lo que de verdad se espera (`^[a-zA-Z0-9.-]+$`).
+
+## 5. Path traversal / lectura de archivos
+
+```python
+path = os.path.join(UPLOADS, name)                                    # antes
+path = os.path.realpath(os.path.join(UPLOADS, name))                  # después
+if not path.startswith(os.path.realpath(UPLOADS) + os.sep):
+    abort(404)
+```
+PHP: `basename($name)` si solo deben ser nombres de archivo. Ojo con `send_file`, `include`,
+`require`, `file_get_contents`, `open()` con datos del usuario.
+
+## 6. Subida de archivos
+
+- Forzar nombre propio (`uuid4().hex + ".png"`), nunca el del usuario.
+- Lista blanca de extensiones; nunca guardar en una carpeta que el servidor ejecute (`.php`).
+- No servir con el content-type que manda el usuario.
+
+## 7. Deserialización insegura
+
+| Lenguaje | Peligroso | Reemplazo |
+|---|---|---|
+| Python | `pickle.loads`, `yaml.load` | `json.loads`, `yaml.safe_load` |
+| PHP | `unserialize($_COOKIE[...])` | `json_decode`, o `unserialize($x, ['allowed_classes' => false])` |
+| Java | `ObjectInputStream.readObject` | filtro de clases (`ObjectInputFilter`) |
+| Node | `node-serialize`, `eval` | `JSON.parse` |
+
+Si el formato pickle lo usa el checker (cookie que él guarda y devuelve), firmar: `hmac` sobre los
+bytes y rechazar si no coincide, sin cambiar el formato.
+
+## 8. SSTI (plantillas)
+
+```python
+render_template_string("Hola " + name)                 # antes
+render_template_string("Hola {{ n }}", n=name)         # después
+```
+
+## 9. Lógica / cripto casera
+
+- Comparar con `hmac.compare_digest`, no con `==` (timing) ni con `strcmp`/`==` suelto de PHP
+  (`"0e123" == "0e456"` es true en PHP: usar `===` / `hash_equals`).
+- Tokens de reseteo predecibles (md5(usuario), time()): `secrets.token_urlsafe(32)`.
+- Registro que permite pisar un usuario existente (`INSERT OR REPLACE`): exigir que no exista.
+
+## 10. Binarios (con `defensa/binparche.py`)
+
+Primero: `binparche.py info BIN` (protecciones y funciones peligrosas) y
+`binparche.py llamadas BIN FUNC` (dónde se usan).
+
+| Bug | Parche mínimo |
+|---|---|
+| `read(0, buf, 0x200)` con `buf[0x40]` | en `llamadas BIN read`, cambiar `mov edx,0x200` por `mov edx,0x40` (`bytes ... --asm "mov edx, 0x40"`) |
+| `printf(buf)` (format string) | si importa `puts`: cambiar el destino del `call printf@plt` por `puts@plt` (misma longitud). OJO: `puts` agrega `\n`; ver si el checker lo tolera |
+| `gets(buf)` | si hay `read`/`fgets` importado y espacio, armar `read(0,buf,tam)`; si no cabe, es mejor un `scanf("%63s")` si el formato existe en el binario |
+| `strcpy` sin límite | cambiar el tamaño de destino no es posible; buscar el `memcpy`/`strncpy` vecino o limitar la entrada antes (el `read` que la trae) |
+| `system(input)` | cambiar `call system` por NOPs + `xor eax,eax` (si el resultado no importa al checker) |
+| índice sin chequeo (`arr[i]`) | `cmp` + `ja` a la rama de error que ya exista (ver `ver BIN DIR`) |
+
+Cada `bytes` exige `--viejo` (los bytes que deben estar ahí): imposible parchar en el lugar
+equivocado. La salida va a otro archivo; el original nunca se toca.
+
+## 11. JWT a fondo (none, confusión de clave, jwk, kid)
+
+Una sola línea cierra las cuatro variantes: algoritmo fijo y clave fija del servidor.
+
+```python
+data = jwt.decode(tok, options={"verify_signature": False})        # antes (o leer alg/jwk/kid del header)
+data = jwt.decode(tok, SERVER_KEY, algorithms=["HS256"])            # después
+```
+```js
+jwt.verify(tok, key)                                                 // antes
+jwt.verify(tok, SERVER_KEY, { algorithms: ["HS256"] })               // después
+```
+- **Confusión RS256/HS256**: si el servicio usa RSA, `algorithms=["RS256"]` con la pública; nunca
+  dejar que la pública sirva como secreto HMAC.
+- **jwk / jku en el header**: ignorarlos; la clave sale del servidor, nunca del token.
+- **kid**: usarlo solo como índice de un diccionario fijo (`KEYS[kid]`), nunca como ruta de
+  archivo ni dentro de SQL.
+- Mismo algoritmo que ya usa el checker: si firma HS256 y se exige RS256, MUMBLE.
+
+## 12. NoSQL injection (Mongo)
+
+```python
+users.find_one({"user": req.json["user"], "pass": req.json["pass"]})       # antes: {"pass": {"$ne": 1}} entra
+u, p = req.json.get("user"), req.json.get("pass")
+if not isinstance(u, str) or not isinstance(p, str): abort(400)            # después
+users.find_one({"user": u, "pass": p})
+```
+Node: `String(req.body.pass)` o rechazar objetos. Nunca `$where` con texto del usuario.
+
+## 13. Mass-assignment / auth bypass por campos del cliente
+
+```python
+user.update(**request.json)                       # antes: manda {"role": "admin"}
+user.update(**{k: v for k, v in request.json.items() if k in ("name", "bio")})   # después
+```
+Nunca decidir permisos con `role`, `is_admin`, `user_id` que vengan en el body, la query o una
+cookie sin firmar: sacarlos de la sesión del servidor.
+
+## 14. Cookie manipulable / sesión predecible
+
+- Cookie tipo `user=alice` o base64/XOR de un JSON: firmarla (`itsdangerous`, o HMAC con
+  `hmac.compare_digest` al verificar) **sin cambiar su contenido**, para que el checker siga
+  funcionando tras iniciar sesión de nuevo.
+- IDs de sesión `md5(usuario)`, contador o `time()`: `secrets.token_urlsafe(32)`.
+- Igual que el secreto (sección 2): invalida las sesiones viejas; `aplicar` lo comprueba.
+
+## 15. Confiar en cabeceras (X-Forwarded-For, X-Real-IP, Host)
+
+```python
+if request.headers.get("X-Forwarded-For") == "127.0.0.1": allow()     # antes
+if request.remote_addr == "127.0.0.1": allow()                        # después
+```
+Si hay nginx delante, solo cuenta la IP que pone nginx, no la que trae el cliente.
+Ojo: con un proxy local delante, `remote_addr` es siempre 127.0.0.1; entonces el "solo local"
+debe cambiar por autenticación real.
+
+## 16. Normalización de rutas (autorizar antes de normalizar)
+
+Síntoma: `/admin` bloqueado pero `/Admin`, `//admin`, `/./admin`, `/admin/`, `/%61dmin` pasan.
+
+```python
+if request.path.startswith("/admin"): require_admin()                 # antes
+p = posixpath.normpath(unquote(request.path)).lower()                 # después
+if p == "/admin" or p.startswith("/admin/"): require_admin()
+```
+Mejor aún: poner el control dentro de la vista (decorador), no en un filtro por texto de ruta.
+
+## 17. Lógica de negocio (cantidades, precios, saldos)
+
+- Rechazar negativos, cero y desbordes: `if not (1 <= qty <= 100): abort(400)`.
+- Precio y total siempre del servidor, nunca del formulario.
+- Pasos obligatorios (pagar antes de recibir, verificar antes de reset): comprobar el estado en
+  el servidor en cada paso.
+
+## 18. Race condition / TOCTOU
+
+```python
+if user.balance >= amount:                         # antes: dos peticiones a la vez gastan dos veces
+    user.balance -= amount
+cur.execute("UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?",
+            (amount, uid, amount))                 # después: atómico
+if cur.rowcount == 0: abort(400)
+```
+Sin SQL: un `threading.Lock()` alrededor de comprobar+modificar. Cupones/canje de un solo uso:
+`UPDATE ... WHERE used = 0` y mirar `rowcount`.
+
+## 19. LDAP injection
+
+```python
+f"(&(uid={user})(userPassword={pw}))"                               # antes: user = "*)(uid=*"
+from ldap3.utils.conv import escape_filter_chars                     # después
+f"(&(uid={escape_filter_chars(user)})(userPassword={escape_filter_chars(pw)}))"
+```
+Rechazar `*` en campos que nunca lo llevan.
+
+## 20. XPath injection
+
+```python
+root.xpath(f"//user[name='{n}' and pass='{p}']")                     # antes
+root.xpath("//user[name=$n and pass=$p]", n=n, p=p)                  # después (lxml)
+```
+
+## 21. XXE (entidades externas en XML)
+
+```python
+etree.fromstring(data)                                               # antes
+etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))  # después (lxml)
+# o: import defusedxml.ElementTree as ET; ET.fromstring(data)
+```
+PHP: no pasar `LIBXML_NOENT` ni `LIBXML_DTDLOAD`. Java: `factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)`.
+
+## 22. SSRF (el servidor pide URLs del usuario)
+
+```python
+r = requests.get(url)                                                # antes: http://127.0.0.1:5000/admin
+host = urlparse(url).hostname                                        # después
+ip = ipaddress.ip_address(socket.gethostbyname(host))
+if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved: abort(400)
+r = requests.get(url, allow_redirects=False, timeout=5)
+```
+Solo `http`/`https` (fuera `file://`, `gopher://`). `allow_redirects=False` porque una
+redirección puede llevar a 127.0.0.1. Si el checker usa una URL interna a propósito, permitir
+solo esa (lista blanca).
+
+## 23. GraphQL
+
+- Si el bug es que una query devuelve datos de otros: es un IDOR (sección 1) dentro del resolver.
+- Introspección fuera (graphene: `validation_rules=[DisableIntrospection]`), salvo que el
+  checker la use (mirar el tráfico).
+- Limitar la profundidad o la cantidad de alias si el ataque es por consultas anidadas.
+
+## 24. SSI / plantillas del lado del servidor viejas
+
+No guardar texto del usuario en archivos `.shtml` ni en lo que el servidor procesa con SSI;
+escapar `<!--#` (`html.escape`) antes de guardar.
+
+## 25. Format string en lenguajes de alto nivel
+
+```python
+template = request.args["fmt"]; template.format(user=user)           # antes: "{user.__class__...}"
+"Hola {name}".format(name=request.args["name"])                      # después: la plantilla es nuestra
+```
+Lo mismo con `%`: el usuario aporta valores, nunca la plantilla. (C/binarios: sección 10.)
+
+## 26. Unicode / normalización
+
+Síntoma: el filtro bloquea `admin`, pero `ａｄｍｉｎ` (ancho completo) o `admın` se normaliza
+después a `admin`.
+
+```python
+u = unicodedata.normalize("NFKC", name).casefold()                   # normalizar PRIMERO
+if u == "admin": abort(403)                                          # después validar/comparar
+```
+Guardar y comparar siempre la misma forma normalizada.
+
+## 27. Parámetros duplicados (HPP)
+
+Síntoma: `?user=me&user=admin`: el control lee el primero y la acción usa el último (o al revés).
+Leer el parámetro **una sola vez**, en un solo sitio, y pasar ese valor; rechazar si viene
+repetido (`len(request.args.getlist("user")) != 1`).
+
+## 28. Verb tampering (GET/POST/HEAD/PUT)
+
+```python
+@app.route("/admin", methods=["GET", "POST"])
+def admin():
+    if request.method == "POST": require_admin()                      # antes: GET entra sin control
+    require_admin()                                                   # después: en todos los métodos
+```
+PHP: no mezclar `$_GET`/`$_POST`/`$_REQUEST` entre el chequeo y la acción.
+
+## 29. Argument injection (sin shell, pero con opciones)
+
+```python
+subprocess.run(["git", "clone", url])          # antes: url = "--upload-pack=touch /tmp/x"
+if url.startswith("-"): abort(400)             # después
+subprocess.run(["git", "clone", "--", url])
+```
+Vale para `curl`, `tar`, `find`, `zip`, `wget`, `ssh`: `--` antes de los datos del usuario y
+rechazar los que empiecen con `-`.
+
+## 30. Fuerza bruta / OTP / PIN corto
+
+- Fallos por usuario en memoria (`dict` + tiempo): tras 5 fallos, rechazar unos segundos.
+  **Por usuario, no por IP**: el checker y los rivales pueden compartir rango.
+- OTP de 4 dígitos sin límite: invalidar el código tras 3–5 intentos fallidos.
+- Contraseñas por defecto en el código (`admin/admin`): cambiarlas solo si el checker no las usa.
+
+## 31. Endpoints "ocultos" y modo debug
+
+- `/debug`, `/backup`, `/.git`, `/console` (Werkzeug), `/api/internal`: exigir autenticación o
+  quitar la ruta si el checker no la usa (mirar el tráfico).
+- `app.run(debug=True)` / `DEBUG = True`: ponerlo en `False` (la consola Werkzeug es ejecución de
+  código directa). Necesita recarga (`hup`).
+- Que "nadie conoce la ruta" no es una defensa: los rivales la sacan del mismo código fuente.
+
+---
+
+## Cuando NO hay parche seguro
+
+Si el único arreglo rompe lo que usa el checker: **no parchar** (perder la flag cuesta menos que
+el SLA). Anotarlo en la bitácora y avisar al equipo; el exploit igual le sirve a Ataque.
+
+## Tras un reset del vulnbox
+
+```bash
+python3 defensa/parchar.py reaplicar
+```
+Vuelve a poner los parches activos que se perdieron y avisa si alguien cambió el archivo.
+
+
+==========================================================================
+  4. MONITOREO (monitoring/MANUAL.txt)
+==========================================================================
+
+========================================================================
+  MANUAL DE USO - MONITOREO (maquina 4: Monitoreo / Analisis)
+  GCC Cybersecurity Dubai 2026 - Attack/Defense CTF
+========================================================================
+
+Reemplaza "usuario@vulnbox" por el usuario e IP reales, y las rutas/puertos
+por los que de el jurado.
+
+
+QUE ES ESTO
+------------------------------------------------------------------------
+Herramientas que SOLO MIRAN Y AVISAN. Ninguna bloquea, filtra, reinicia ni
+borra nada. Todas mandan sus avisos por una red interna del equipo (el "bus")
+y tu los ves juntos en un tablero. Tu trabajo: ver si algo cae, ver si alguien
+ya entro, y avisar al equipo.
+
+
+1. UNA VEZ, ANTES DEL JUEGO
+------------------------------------------------------------------------
+a) Frase secreta del equipo (la MISMA en las 5 laptops):
+     cp monitoring/secret.example.txt monitoring/secret.txt
+   Edita secret.txt, pon una frase cualquiera y pasala a las otras 4 en persona.
+
+b) Entrar al vulnbox sin contrasena (todo entra por SSH con llave). Prueba:
+     ssh usuario@vulnbox
+   Si pide contrasena:  ssh-copy-id usuario@vulnbox
+
+
+2. CUANDO EL JURADO PUBLIQUE LOS DATOS
+------------------------------------------------------------------------
+a) Servicios (para SLA):
+     cp monitoring/services.example.yaml monitoring/services.yaml
+   Llenalo con los 5 servicios reales (nombre, puerto, como se prueban).
+
+b) Scoreboard:
+     cp monitoring/scoreboard.example.yaml monitoring/scoreboard.yaml
+   Pon la URL del scoreboard oficial. El formato de flag lo usaras en flagwatch.
+
+
+3. AL RECIBIR EL VULNBOX (ventana de las 11:00-13:00)
+------------------------------------------------------------------------
+Autoescaneo (que ve y explota un rival primero). Apenas lo tengas y tras cada
+parche grande:
+     python3 selfscan/selfscan.py usuario@vulnbox
+   Abre el reporte.html que indica al final. ATIENDE PRIMERO LOS ROJOS antes de
+   las 13:00. El GRIS es lo que no pudo revisar por falta de permiso; si puedes,
+   corre con un usuario con "sudo" sin contrasena.
+
+Planta las trampas (archivos senuelo: si alguien los abre, es que entro):
+     python3 monitoring/trampas.py plantar --ssh usuario@vulnbox
+   Avisa al equipo: NADIE abre esos archivos ni los copia en un backup.
+   Ver la lista:  python3 monitoring/trampas.py lista
+
+
+4. DURANTE EL JUEGO - QUE DEJAR CORRIENDO
+------------------------------------------------------------------------
+Cada uno en su propia terminal. Todos llevan --alert-secret para que sus avisos
+lleguen al tablero. Son muchos; si no alcanzan las terminales, los
+IMPRESCINDIBLES son 1, 2, 3, 6-FIM y el tablero.
+
+1) TABLERO (abrelo primero y dejalo abierto). Luego ve a http://127.0.0.1:8080
+   python3 monitoring/dashboard.py --secret-file monitoring/secret.txt
+
+2) SLA (estan vivos nuestros servicios?)
+   python3 monitoring/sla_monitor.py --config monitoring/services.yaml --alert-secret monitoring/secret.txt
+
+3) SCOREBOARD (que dice el jurado)
+   python3 monitoring/scoreboard_monitor.py --config monitoring/scoreboard.yaml --alert-secret monitoring/secret.txt
+
+4) FLAGS QUE SALEN + captura de ataques (pon el formato de flag en --regex y
+   los puertos reales):
+   python3 traffic/flagwatch.py --ssh usuario@vulnbox --puertos 8080 2121 5000 --alert-secret monitoring/secret.txt
+
+5) INTEGRIDAD DE ARCHIVOS (FIM). --rutas = codigo de servicios,
+   --datos = carpetas que cambian cada ronda:
+   python3 monitoring/fim.py --ssh usuario@vulnbox --rutas /srv/servicios --datos /srv/datos --trampas monitoring/trampas.json --alert-secret monitoring/secret.txt
+
+6) PROCESOS, RED, DOCKER, RECURSOS, LOGS y TRAMPAS (una terminal cada uno):
+   python3 monitoring/procwatch.py   --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/netwatch.py    --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/dockerwatch.py --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/recursowatch.py --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/log_analyzer.py --docker todos --remote usuario@vulnbox --alert-secret monitoring/secret.txt
+   python3 monitoring/trampas.py vigilar --ssh usuario@vulnbox --alert-secret monitoring/secret.txt
+
+7) HEARTBEAT (vigila que los vigias sigan vivos):
+   python3 monitoring/latidos.py --secret-file monitoring/secret.txt --esperados fim procwatch netwatch dockerwatch recursowatch trampas sla scoreboard logs flagwatch
+
+
+5. CUANDO DEFENSA PARCHA (tu verificacion)
+------------------------------------------------------------------------
+1. Defensa reemplaza el archivo SIN reiniciar.
+2. Verificas en el tablero: (a) el servicio sigue OK (SLA) y (b) el FIM no
+   muestra nada cambiado aparte de lo que Defensa toco a proposito.
+3. Si esta limpio, rehaces la foto del FIM para que ese cambio deje de alertar:
+   python3 monitoring/fim.py --ssh usuario@vulnbox --rutas /srv/servicios --datos /srv/datos --nueva-baseline
+4. Si el FIM muestra algo que NADIE toco a proposito: hay un intruso. NO borres
+   nada todavia (ese archivo dice como entraron), avisa a todo el equipo.
+
+
+6. LEER LAS ALERTAS (en el tablero o en la terminal)
+------------------------------------------------------------------------
+  ROJO     = urgente (servicio caido, nos exploitaron, abrieron una trampa,
+             flags perdidas). SUENA.
+  AMARILLO = revisar.
+  VERDE    = algo se recupero.
+
+Los ataques capturados quedan en:  traffic/ataques_capturados/INDICE.md
+Es la lista de exploits que nos hicieron, lista para que ATAQUE (maquina 3) los
+reuse contra los rivales. Tu solo se los pasas; el reenvio es tarea de ellos.
+
+Mandar un aviso a mano a todo el equipo:
+   python3 monitoring/alerts.py send "revisen el servicio 3, se ve raro" --secret-file monitoring/secret.txt
+
+
+7. REGLAS QUE NO SE ROMPEN
+------------------------------------------------------------------------
+- Nada de firewall (ni iptables, ni ufw, ni cortar trafico). Solo se observa.
+- No matar procesos, no reiniciar contenedores, no borrar ni restaurar
+  archivos: eso lo decide Defensa, con la evidencia en mano.
+- No abrir los archivos de "trampas.py lista".
+- No interferir con el monitoreo del organizador.
+========================================================================
+
+
+==========================================================================
+  5. ATAQUE (flagfarm/ATAQUE.md)
+==========================================================================
+
+# Ataque — guía corta (flagfarm)
+
+El objetivo: encontrar un bug en un servicio y, con él, **robar flags a los
+rivales cada ronda automáticamente**. El runner y el envío ya están hechos; solo
+pones el exploit y las IPs.
+
+## Antes del juego (ya probado)
+```bash
+python3 practice/ctf_sim.py     # practica el flujo sin red real
+```
+
+## Cuando el jurado dé los datos
+```bash
+cp flagfarm/config.example.yaml flagfarm/config.yaml
+```
+Edita `config.yaml`: IPs de los rivales, formato de flag (regex), y cómo se
+entrega la flag (HTTP o TCP) con la URL/token del jurado.
+
+## Durante el juego — los 3 pasos
+
+**1. Encuentra el bug** en UN servicio (mira el código del vulnbox, o el tráfico
+que te capturó `traffic/flagwatch.py` cuando te atacaron: el mismo exploit sirve
+contra los demás).
+
+**2. Escribe el exploit.** Copia una plantilla de `exploits/` (empiezan por `_`,
+el runner NO las ejecuta) a un nombre **sin** `_`:
+```bash
+cp flagfarm/exploits/_plantilla_sqli.py flagfarm/exploits/portal_sqli.py
+```
+Plantillas listas: SQLi, path traversal, IDOR, JWT con secreto fijo. Ajusta la
+URL/parámetro y pruébala contra un rival:
+```bash
+python3 flagfarm/exploits/portal_sqli.py 10.10.1.1
+```
+Si imprime algo que parece una flag, ya está.
+
+**3. Lánzalo contra todos.** Una ronda de prueba primero, luego en bucle:
+```bash
+python3 flagfarm/attack_runner.py --config flagfarm/config.yaml --once
+python3 flagfarm/attack_runner.py --config flagfarm/config.yaml
+```
+El runner corre **cada exploit sin `_`** contra cada rival cada ronda, deduplica
+y envía las flags al jurado. Todo queda en `flagfarm/flagfarm.log`.
+
+## Plantillas disponibles (en `exploits/`, empiezan por `_`)
+
+Cada una es un bug típico ya medio escrito. Copias la que encaje con el servicio,
+cambias la URL/parámetro/payload (marcado con `CAMBIA ESTO`) y listo.
+
+| Plantilla | Para qué bug |
+|---|---|
+| `_plantilla_sqli.py` | SQL injection directa (UNION): la flag sale en la respuesta |
+| `_plantilla_blind_sqli.py` | SQLi a ciegas: saca la flag letra por letra (la más lenta) |
+| `_plantilla_cmdi.py` | Command injection / RCE: ejecutas `cat /flag` |
+| `_plantilla_ssti.py` | Inyección de plantilla (Jinja2/Flask): `{{7*7}}` y leer la flag |
+| `_plantilla_pathtraversal.py` | Leer archivos con `../../`: lees el archivo de flags |
+| `_plantilla_idor.py` | Pedir /nota/1, /nota/2… datos de otros sin permiso |
+| `_plantilla_jwt.py` | JWT con secreto fijo: firmas un token de admin |
+| `_plantilla_authbypass.py` | Login con credenciales por defecto o SQLi en el login |
+| `_plantilla_pwn.py` | Servicio binario por TCP (con pwntools) |
+
+## Probar un exploit antes de dejarlo en la granja
+
+Mientras lo desarrollas, pruébalo a mano con `probar.py` (no toca la granja):
+
+```bash
+python3 flagfarm/probar.py flagfarm/exploits/portal_sqli.py 10.10.1.1   # un rival
+python3 flagfarm/probar.py flagfarm/exploits/portal_sqli.py             # todos (config.yaml)
+```
+Te dice cuántas flags sacó por objetivo. Cuando saque flags, quítale el `_` del
+nombre y déjalo en `exploits/`: el runner lo correrá cada ronda contra todos.
+
+## Cómo trabajan los 2 atacantes juntos (sin pisarse)
+
+La granja lanza **cada exploit contra los 19 países** sola. Así que NO os repartís
+países — os repartís **servicios**:
+
+- Atacante A → servicios 1 y 2.
+- Atacante B → servicios 3, 4 y 5.
+
+Cada uno, cuando termina un exploit, lo deja en la carpeta `exploits/` de **una
+sola granja** (una laptop de ataque con el `config.yaml` que tiene las 19 IPs).
+La granja **recarga los exploits cada ronda**, así que en cuanto sueltas el
+archivo ya empieza a usarse, sin reiniciar. El único desperdicio sería que los
+dos hagan el exploit del MISMO servicio: por eso se reparten por servicio.
+
+Para pasar el exploit a esa laptop: `scp`, o pégalo por el chat del equipo y el
+que opera la granja lo guarda en `exploits/`.
+
+## Aviso automático a defensa (importante)
+
+Todos tienen el **mismo** servicio vulnerable. Si TÚ explotas el servicio 1 de un
+rival, ese mismo bug lo tienes en TU vulnbox → defensa debe parcharlo ya.
+
+La granja lo hace sola: en cuanto un exploit saca flags, **avisa por el bus del
+equipo** (una vez por exploit) y sale en el tablero como alerta roja:
+
+```
+🚨 ATAQUE 'portal_sqli' funciona contra rivales -> PARCHAR ese servicio en nuestro vulnbox
+```
+
+Defensa ve el **nombre del exploit** y parcha ese servicio (ver `defensa/PARCHES.md`).
+Para que funcione, en `config.yaml` la línea `alert_secret` debe apuntar al mismo
+`secret.txt` que usan monitoreo y defensa.
+
+## Reglas (no te descalifiquen)
+- Nada de **DoS ni tráfico excesivo**: en IDOR/fuerza bruta, rangos cortos.
+- **No borres flags** ni rompas servicios ajenos.
+- Ataca **solo** a los vulnbox rivales, nada del organizador.
+- **No compartas** exploits con otros equipos.
+
+
+==========================================================================
+  6. AUTOESCANEO (selfscan/DISENO.md)
+==========================================================================
+
+# selfscan — diseño (paso 1)
+
+Escáner contra **nuestro propio vulnbox**. Responde: *"¿qué ve y explota primero un rival?"*.
+Se corre entre las 11:00 y las 13:00 del día de juego (red abierta, juego todavía sin empezar),
+y de nuevo después de cada parche grande.
+
+## Reglas que el escáner NUNCA rompe
+
+1. **Solo lectura.** No modifica archivos, usuarios, servicios ni contenedores.
+2. **Nada de firewall.** No toca `iptables`, `nftables`, `ufw` ni filtra tráfico, y el reporte
+   nunca propone eso como solución. Se arregla **parchando código o configuración**.
+3. **No mata ni reinicia nada.** Un proceso desconocido se reporta; puede ser del organizador
+   (interferir con su monitoreo está prohibido).
+4. **Sin tráfico de red extra.** Todo se mira desde adentro del vulnbox por SSH (`ss`,
+   `docker ps`). El escaneo externo con nmap está **apagado por defecto** (`--externo`, suave y
+   solo contra nuestra IP).
+5. **Bajo impacto.** Corre con `nice`/`ionice`, con tiempos límite, para no afectar el SLA.
+6. **"No pude revisarlo" nunca es verde.** Si falta permiso (root) o herramienta, el check sale
+   en gris ⚪ y se dice por qué.
+
+## Cómo se corre
+
+```bash
+python3 selfscan/selfscan.py usuario@ip-vulnbox            # todo
+python3 selfscan/selfscan.py usuario@ip-vulnbox --code /srv/servicio1 /srv/servicio2
+python3 selfscan/selfscan.py --local                          # corriendo dentro del vulnbox
+```
+
+- Python estándar + `ssh`. No instala nada en el vulnbox, no necesita internet.
+- Una sola conexión SSH (multiplexada) para todo.
+- Si hay `sudo` sin contraseña lo usa; si no, corre igual y marca en gris lo que no pudo ver.
+- Las carpetas de código se detectan solas (labels de docker compose y montajes de los
+  contenedores) y se pueden dar a mano con `--code`.
+
+## Qué entrega
+
+```
+selfscan/resultados/2026-12-12_1105/
+├── reporte.html      ← HTML + CSS básico, se abre con doble clic
+├── hallazgos.json    ← para el dashboard y los monitores
+├── crudo/            ← salida tal cual de cada comando (evidencia)
+└── baseline/         ← la "foto inicial" contra la que comparan los monitores
+```
+
+En la terminal: semáforo en vivo, un renglón por hallazgo, con la **ruta completa** y el
+comando para verlo.
+
+| Color | Significa |
+|---|---|
+| 🔴 ROJO | Un rival lo puede usar ya. Atender antes de las 13:00. |
+| 🟡 AMARILLO | Revisar a mano; puede ser normal o puede ser el bug. |
+| 🟢 VERDE | Revisado y bien. |
+| ⚪ GRIS | No se pudo revisar (falta root o herramienta). |
+
+## Qué revisa — en el orden en que un rival lo explotaría
+
+### RED — qué está expuesto
+
+| ID | Qué mira | 🔴 | 🟡 |
+|---|---|---|---|
+| RED-01 | Puertos escuchando (`ss -tulpn`) | BD/caché/admin (3306, 5432, 6379, 27017, 11211, 9200, 5984…) en 0.0.0.0 o `::` | Puerto abierto que no está en `services.yaml` |
+| RED-02 | Puertos publicados por Docker | BD publicada en 0.0.0.0 (Docker se salta ufw) | Cualquier puerto publicado que no sea un servicio |
+| RED-03 | Conexiones salientes establecidas | — | Toda conexión saliente (queda en la baseline) |
+
+### CTA — cuentas y acceso
+
+| ID | Qué mira | 🔴 | 🟡 |
+|---|---|---|---|
+| CTA-01 | Usuarios con UID 0 | Cualquiera además de `root` | — |
+| CTA-02 | Contraseñas vacías (`/etc/shadow`, root) | Cuenta con contraseña vacía | — |
+| CTA-03 | Configuración de SSH (`sshd -T`) | `permitemptypasswords yes` | Login con contraseña o como root permitido |
+| CTA-04 | Llaves en `authorized_keys` de todos los usuarios | — | Listar todas: una llave que no es nuestra = puerta trasera |
+| CTA-05 | `sudo` sin contraseña | — | Usuario de servicio con `NOPASSWD` |
+| CTA-06 | Usuarios con shell de login | — | Usuarios inesperados |
+
+### PER — puertas traseras y persistencia
+
+| ID | Qué mira | 🔴 | 🟡 |
+|---|---|---|---|
+| PER-01 | cron (sistema y usuarios) | Entrada que llama a `/tmp`, `/dev/shm`, `curl\|sh`, `nc`, base64 | Toda entrada no estándar |
+| PER-02 | Unidades y timers de systemd en `/etc/systemd/system` | — | Unidades no estándar |
+| PER-03 | `/etc/ld.so.preload` | Existe y no está vacío | — |
+| PER-04 | Binarios SUID/SGID y capabilities | SUID en `/tmp`, home o carpeta de servicio | Fuera de la lista estándar |
+| PER-05 | Procesos | Ejecutable en `/tmp`, `/dev/shm`, `/var/tmp` o borrado | Procesos con nombre de kernel (`[kworker]`) que no son del kernel |
+| PER-06 | `rc.local`, `.bashrc`/`.profile` con comandos raros | Descarga o shell remota | Contenido no estándar |
+
+### DOC — Docker
+
+| ID | Qué mira | 🔴 | 🟡 |
+|---|---|---|---|
+| DOC-01 | Contenedor `--privileged` | Sí | — |
+| DOC-02 | `docker.sock` montado dentro | Sí | — |
+| DOC-03 | Red o PID del host | — | Sí |
+| DOC-04 | Corre como root | — | Sí |
+| DOC-05 | Sin límites (`pids`, memoria) | — | Sí (fork bomb = DOWN) |
+| DOC-06 | `cap_add` peligrosas (SYS_ADMIN, NET_ADMIN…) | SYS_ADMIN | Otras |
+
+### COD — código de los servicios
+
+| ID | Qué mira | 🔴 | 🟡 |
+|---|---|---|---|
+| COD-01 | Secretos fijos (`SECRET_KEY`, JWT, contraseñas, llaves privadas, `.env`) | Secreto literal en el código | Posible secreto |
+| COD-02 | Modo debug activo (`debug=True`, `FLASK_DEBUG`, `APP_DEBUG`…) | Sí | — |
+| COD-03 | Semillas aleatorias fijas o predecibles (`random.seed(…)`, `srand(time…)`) | Semilla fija | Semilla por tiempo |
+| COD-04 | Funciones peligrosas: `eval`, `exec`, `pickle`, `yaml.load`, `system`, `shell=True`, `render_template_string`, `unserialize`, SQL armado con texto… | — | Cada aparición, con archivo:línea |
+| COD-05 | Archivos sensibles servibles (`.git`, `.bak`, `~`, dumps de BD) | Dentro de la carpeta web | Fuera de ella |
+| COD-06 | Archivos con "flag" en el nombre y sus permisos | Legibles por todos | Listar |
+
+### BIN — binarios
+
+| ID | Qué mira | 🔴 | 🟡 |
+|---|---|---|---|
+| BIN-01 | Protecciones: NX, PIE, canary, RELRO | Sin NX | Falta PIE, canary o RELRO completo |
+| BIN-02 | Usa funciones peligrosas | `gets` | `strcpy`, `sprintf`, `system`, `printf` con formato variable |
+
+Los binarios se copian a `resultados/.../binarios/` (sirven también a Ataque) y se analizan en
+la laptop con un lector de ELF propio, sin depender de `checksec` ni `readelf`.
+
+### REC — recursos
+
+| ID | Qué mira | 🔴 | 🟡 |
+|---|---|---|---|
+| REC-01 | Disco y inodos | > 90 % | > 80 % |
+| REC-02 | Memoria disponible | < 5 % | < 15 % |
+
+## Baseline (para los monitores)
+
+Puertos, procesos, usuarios, `authorized_keys`, cron, systemd, SUID, contenedores y hashes del
+código (en el mismo formato que `monitoring/fim_baseline.json`, así el FIM la usa directo).
+
+## Lo que NO hace
+
+- No arregla nada solo: cada hallazgo dice qué parchar, y lo decide una persona.
+- No hace fuzzing ni ataques contra nuestros servicios en vivo (eso se hace contra una copia
+  local, para no arriesgar el SLA).
+- No bloquea, no filtra, no pone firewall.
+
+
+==========================================================================
+  7. REDUNDANCIA (REDUNDANCIA.md)
+==========================================================================
+
+# Redundancia — que todo siga si una compu muere
+
+Objetivo: cualquier integrante puede levantar **ataque + defensa + monitoreo** en su
+compu en pocos minutos, **sin internet** y **sin el repo privado de GitHub** (prohibido
+durante el juego). Todo viaja en **USB**.
+
+El código ya corre standalone (solo Python + 2–3 librerías). Lo único que falta en una
+compu nueva es: las librerías (van offline en `vendor/wheels/`) y los datos del juego
+(configs + `secret.txt`, que NO están en git).
+
+---
+
+## 1. Qué llevar en el USB
+
+- **El repo completo** (esta carpeta `gcc-dubai-2026-kit/`).
+- **`vendor/wheels/`** — las librerías ya descargadas (~53 MB). NO están en git; cópialas
+  a mano al USB.
+- **Los configs reales y la clave** una vez que el jurado dé los datos (ver §4). También
+  fuera de git.
+
+Verifica antes de viajar:
+
+```bash
+ls vendor/wheels/ | wc -l    # debe dar ~39 archivos .whl
+```
+
+---
+
+## 2. Instalar en una compu nueva (SIN internet)
+
+Desde la carpeta del repo, con el USB ya copiado al disco:
+
+```bash
+python3 -m pip install --no-index --find-links vendor/wheels pyyaml scapy pwntools
+```
+
+Comprueba que entró todo:
+
+```bash
+python3 -c "import yaml, scapy, pwn; print('deps OK')"
+```
+
+> Nota: `pwntools` solo hace falta para exploits de **binario/pwn**. Para SQLi, IDOR, JWT,
+> path traversal, etc. basta con `pyyaml` (stdlib + requests ya viene con los wheels).
+
+### Si da error "externally-managed-environment" (Kali/Debian)
+
+Usa un entorno virtual (recomendado) o fuerza la instalación:
+
+```bash
+# opción A (limpia): venv
+python3 -m venv .venv && . .venv/bin/activate
+pip install --no-index --find-links vendor/wheels pyyaml scapy pwntools
+
+# opción B (rápida): al sistema
+python3 -m pip install --break-system-packages --no-index --find-links vendor/wheels pyyaml scapy pwntools
+```
+
+---
+
+## 3. Regenerar los wheels (solo CON internet, antes del viaje)
+
+Los wheels son **específicos del Python y del sistema** con que se descargaron
+(aquí: Python 3.14, Linux x86_64). Si una compu de respaldo usa otra versión de Python u
+otro sistema, **vuelve a descargarlos en esa compu** mientras haya internet:
+
+```bash
+python3 -m pip download -d vendor/wheels pyyaml scapy pwntools pip setuptools wheel
+```
+
+Lo ideal: que **todas las compus del equipo usen el mismo Python** (misma imagen de Kali),
+así un solo `vendor/wheels/` sirve para todas.
+
+---
+
+## 4. Datos del juego (NO están en git — copiar a mano en cada compu)
+
+Estos archivos tienen datos reales (IPs, tokens, flags, claves) y por eso están en
+`.gitignore`. Hay que crearlos/copiarlos en **cada** compu el día del juego:
+
+| Archivo | De dónde sale | Para qué |
+|---|---|---|
+| `flagfarm/config.yaml` | copiar de `config.example.yaml` + datos del jurado | IPs rivales, regex de flag, endpoint de envío |
+| `monitoring/services.yaml` | copiar de `services.example.yaml` | servicios a vigilar (SLA) |
+| `monitoring/scoreboard.yaml` | copiar de `scoreboard.example.yaml` | leer el marcador |
+| `defensa/defensa.yaml` | copiar de `defensa.example.yaml` | datos del vulnbox a defender |
+| `monitoring/secret.txt` | **la MISMA en todas las compus** | clave del bus de alertas entre máquinas |
+
+> **Clave compartida:** `monitoring/secret.txt` debe ser **idéntica** en todas las compus,
+> o el monitoreo entre máquinas no se entiende (las alertas van firmadas con HMAC). Cópiala
+> por USB, no la generes de nuevo en cada compu.
+
+Crear los configs de golpe:
+
+```bash
+cp flagfarm/config.example.yaml      flagfarm/config.yaml
+cp monitoring/services.example.yaml  monitoring/services.yaml
+cp monitoring/scoreboard.example.yaml monitoring/scoreboard.yaml
+cp defensa/defensa.example.yaml      defensa/defensa.yaml
+# luego editar cada uno con los datos que dé el jurado
+```
+
+---
+
+## 5. Prueba rápida de que una compu quedó lista
+
+```bash
+# simulador de attack-defense, 100% local, sin red
+python3 practice/ctf_sim.py
+
+# defensa en modo local (esta máquina como 'vulnbox' de prueba)
+python3 defensa/defensa.py --local estado
+
+# cargar una plantilla de exploit contra un target de prueba
+python3 flagfarm/probar.py flagfarm/exploits/_plantilla_sqli.py 127.0.0.1
+```
+
+Si los tres arrancan sin `ModuleNotFoundError`, esa compu puede tomar el relevo.
+
+---
+
+## 6. Reparto sugerido (que no dependa de una sola persona)
+
+- Mínimo **2 compus** con el kit completo + `vendor/wheels/` + configs + `secret.txt`.
+- Si una muere: la otra ya tiene todo; solo conecta el Ethernet y sigue.
+- `monitoring/remoto.py` usa `ssh` por línea de comandos (sin librerías extra), así que
+  desde cualquier compu se puede vigilar/parchar el vulnbox si hay acceso SSH.
+
+
+==========================================================================
+  8. CHAT DEL EQUIPO (teamchat/README.md)
+==========================================================================
+
+# Chat del equipo (IRC) — solo para copiar y pegar
+
+Sirve para pegar **IPs, flags y comandos** entre las 5 laptops en la LAN, sin
+WhatsApp/Telegram (prohibidos en la competencia) y sin internet ni cuentas.
+
+> No es cifrado. Es para pegar texto del juego, **no** para secretos de verdad.
+
+## 1. Un portátil hace de servidor (solo UNO)
+
+En ese portátil (Kali/Linux), una sola vez:
+
+```bash
+sudo apt install -y ngircd
+```
+
+Y para levantar el chat:
+
+```bash
+bash teamchat/levantar.sh
+```
+
+Imprime la **IP** del portátil y queda corriendo. Comparte esa IP con el equipo.
+
+## 2. Los demás solo se unen
+
+Cada uno instala un cliente IRC. El más fácil y multiplataforma es **HexChat**:
+
+- Descarga: https://hexchat.github.io/downloads.html
+
+En HexChat:
+1. Red nueva → **Añadir** → servidor: `IP_DEL_SERVIDOR/6667` (la IP del paso 1).
+2. Quita la marca de "usar SSL" si estuviera.
+3. Conectar.
+4. Escribe: `/join #gcc`
+
+Listo: todos escriben en `#gcc` y se copia/pega al instante.
+
+> En Linux también vale: `sudo apt install -y hexchat` (o `weechat`, o `irssi`).
+
+## Plan para Dubái
+
+- Llegáis el **11**. Esa noche en el hotel: el del "servidor" corre `levantar.sh`,
+  los demás instalan HexChat y hacen `/join #gcc`. Probáis que todos se ven.
+- El **12** en la sala: mismo paso, pero con la IP de la red del juego.

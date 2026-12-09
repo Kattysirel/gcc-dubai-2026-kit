@@ -238,18 +238,21 @@ def main() -> None:
         print("==================================================")
         print("  GCC Dubai 2026 — ¿cual es tu laptop?")
         print("==================================================")
-        print("  Elige tu rol. Veras solo TUS pasos.\n")
+        print("  Elige tu laptop. Veras solo TUS pasos.\n")
         for i, (icono, nombre, mision, _) in enumerate(ROLES, 1):
             print(f"  {i}. {nombre}")
             print(f"       {mision}")
         print(f"\n  p. {PREP[1]}")
         print("  g. ¿Por donde empiezo? (guia rapida)")
+        print("  v. Ver la guia visual (mapa en el navegador)")
         print("  q. Salir")
         op = input("\n> ").strip().lower()
         if op == "q":
             print("Hasta luego."); return
         if op == "g":
             limpiar(); print(GUIA); input("\n  --- Enter para volver ---")
+        elif op == "v":
+            correr(["xdg-open", "guia.html"], desc="Abre el mapa visual del kit en el navegador.")
         elif op == "p":
             vista_rol(PREP[0], PREP[1], PREP[2], PREP[3])
         elif op.isdigit() and 1 <= int(op) <= len(ROLES):

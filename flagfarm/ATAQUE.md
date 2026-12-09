@@ -42,6 +42,34 @@ python3 flagfarm/attack_runner.py --config flagfarm/config.yaml
 El runner corre **cada exploit sin `_`** contra cada rival cada ronda, deduplica
 y envía las flags al jurado. Todo queda en `flagfarm/flagfarm.log`.
 
+## Plantillas disponibles (en `exploits/`, empiezan por `_`)
+
+Cada una es un bug típico ya medio escrito. Copias la que encaje con el servicio,
+cambias la URL/parámetro/payload (marcado con `CAMBIA ESTO`) y listo.
+
+| Plantilla | Para qué bug |
+|---|---|
+| `_plantilla_sqli.py` | SQL injection directa (UNION): la flag sale en la respuesta |
+| `_plantilla_blind_sqli.py` | SQLi a ciegas: saca la flag letra por letra (la más lenta) |
+| `_plantilla_cmdi.py` | Command injection / RCE: ejecutas `cat /flag` |
+| `_plantilla_ssti.py` | Inyección de plantilla (Jinja2/Flask): `{{7*7}}` y leer la flag |
+| `_plantilla_pathtraversal.py` | Leer archivos con `../../`: lees el archivo de flags |
+| `_plantilla_idor.py` | Pedir /nota/1, /nota/2… datos de otros sin permiso |
+| `_plantilla_jwt.py` | JWT con secreto fijo: firmas un token de admin |
+| `_plantilla_authbypass.py` | Login con credenciales por defecto o SQLi en el login |
+| `_plantilla_pwn.py` | Servicio binario por TCP (con pwntools) |
+
+## Probar un exploit antes de dejarlo en la granja
+
+Mientras lo desarrollas, pruébalo a mano con `probar.py` (no toca la granja):
+
+```bash
+python3 flagfarm/probar.py flagfarm/exploits/portal_sqli.py 10.10.1.1   # un rival
+python3 flagfarm/probar.py flagfarm/exploits/portal_sqli.py             # todos (config.yaml)
+```
+Te dice cuántas flags sacó por objetivo. Cuando saque flags, quítale el `_` del
+nombre y déjalo en `exploits/`: el runner lo correrá cada ronda contra todos.
+
 ## Cómo trabajan los 2 atacantes juntos (sin pisarse)
 
 La granja lanza **cada exploit contra los 19 países** sola. Así que NO os repartís
